@@ -6,21 +6,18 @@ services:
   redis:
     image: redis:7-alpine
     restart: unless-stopped
+    # Password comes from the environment, not argv, so it is not visible in
+    # `docker top` / `ps` / the container's Cmd. noeviction: never drop queued jobs.
     command:
-      - redis-server
-      - --requirepass
-      - ${REDIS_PASSWORD:?Set REDIS_PASSWORD in .env}
-      - --appendonly
-      - "yes"
-      - --appendfsync
-      - everysec
-      - --maxmemory-policy
-      - noeviction   # never silently evict queued jobs
+      - sh
+      - -c
+      - exec redis-server --requirepass "$$REDIS_PASSWORD" --appendonly yes --appendfsync everysec --maxmemory-policy noeviction
     ports:
       - "127.0.0.1:6379:6379"   # localhost only
     volumes:
       - redis-data:/data
     environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?Set REDIS_PASSWORD in .env}
       REDISCLI_AUTH: ${REDIS_PASSWORD}
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]

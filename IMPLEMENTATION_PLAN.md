@@ -825,5 +825,12 @@ Stop at every milestone gate and wait for owner approval before proceeding to th
 - Queue survives `docker compose restart redis` and a hard `kill`: ready, delayed and in-flight jobs plus dedupe keys intact.
 - Worker process against real Redis and a real database: scheduler queued only verified Family watches, daily guard blocked a rerun, jobs processed, cache populated with no email in keys/values, manual rescans served from cache without using a rate-limit slot, heartbeat present.
 - Bugs found and fixed during verification: (1) the worker process crashed if the scheduler's DB query failed (now logged and survived, tested); (2) a test depended on the developer's `.env` (now isolated); (3) `localhost` added about 2 s per connection on Windows (docs and `.env.example` now use `127.0.0.1`).
-- Not covered: `/ready` against the live API with real Redis was only exercised via fakeredis plus a stand-in down client.
+
+**Final live verification (2026-12-20, no fakeredis or mocks):** API (uvicorn), worker process and Redis in Compose.
+- `/ready` with Redis up: 200 `redis: ok, worker: alive`. Redis stopped: 503 `redis: unavailable`, while `/health` stayed 200 and the API and worker kept running. Redis restarted: back to 200 within ~1 s, cache data intact.
+- Worker with the scheduler's DB query failing (users table dropped, watches intact): 24 scheduler errors logged by class name only, worker never stopped, jobs processed before, during and after the Redis outage.
+- Full suite on real Redis: 211 passed, 0 skipped.
+- Credentials: password absent from API, worker and Redis logs, `/ready` output, tracked files and all Git history; `.env` ignored and untracked; `.env.example` placeholders only; Redis bound to 127.0.0.1 and rejects unauthenticated clients.
+- Hardening from this pass: the Redis password was passed as a command-line argument (visible via `docker inspect`/`docker top`); `docker-compose.yml` now reads it from the environment. Queued data survived the container recreate.
+- Remaining note: the password is still in the container's environment (standard for the official image and visible to anyone with Docker access on this machine); use Docker secrets or a managed Redis in deployment (M12). There is no API Dockerfile yet, so the API and worker run as local processes against Compose Redis (M12).
 
