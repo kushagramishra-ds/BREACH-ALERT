@@ -22,6 +22,7 @@ from backend.app.jobs.redis_client import get_redis
 from backend.app.jobs.scheduler import Scheduler
 from backend.app.jobs.worker import Worker
 from backend.app.providers import get_provider
+from backend.app.services.scan_results import db_on_result
 from backend.app.services.scan_jobs import db_eligible_watch_ids, db_resolve_request
 
 log = logging.getLogger("breachalert.jobs")
@@ -35,6 +36,7 @@ def build(settings=None):
     handler = LookupJobHandler(
         db_resolve_request, provider,
         cache=LookupCache(r, s.cache_ttl_seconds),
+        on_result=db_on_result,
     )
     worker = Worker(
         queue, ProviderRateLimiter(r, provider.name, s.provider_rpm), handler, r,
@@ -46,7 +48,31 @@ def build(settings=None):
     return worker, scheduler
 
 
-def run_step(worker, scheduler) -> str:
+def make_dispatcher(settings, senders=None):
+    """Callable that delivers due notifications, throttled to one DB poll per 5 s."""
+    from backend.app.db.session import get_session_factory
+    from backend.app.notifications.outbox import dispatch_due
+    from backend.app.notifications.senders import build_senders
+
+    senders = senders or build_senders(settings)
+    last = {"t": 0.0}
+
+    def dispatch() -> None:
+        if time.monotonic() - last["t"] < 5:
+            return
+        last["t"] = time.monotonic()
+        db = get_session_factory()()
+        try:
+            dispatch_due(db, senders, max_attempts=settings.notify_max_attempts,
+                         backoff_base=settings.notify_backoff_base_seconds,
+                         backoff_max=settings.notify_backoff_max_seconds, claim_seconds=settings.notify_claim_seconds)
+        finally:
+            db.close()
+
+    return dispatch
+
+
+def run_step(worker, scheduler, dispatch=None) -> str:
     """One loop iteration. A scheduler failure (e.g. database down) is logged by class name
     and must not stop job processing; Redis errors propagate so main() can back off."""
     try:
@@ -55,6 +81,11 @@ def run_step(worker, scheduler) -> str:
         raise
     except Exception as exc:
         log.error("scheduler tick failed (%s); will retry next iteration", type(exc).__name__)
+    if dispatch is not None:
+        try:
+            dispatch()
+        except Exception as exc:  # notification trouble must not stop scanning
+            log.error("notification dispatch failed (%s)", type(exc).__name__)
     return worker.process_one()
 
 
@@ -62,13 +93,14 @@ def main() -> None:
     s = get_settings()
     configure_logging(s.log_level)
     worker, scheduler = build(s)
+    dispatch = make_dispatcher(s)
     stop = {"flag": False}
     for sig in (signal.SIGINT, signal.SIGTERM):
         signal.signal(sig, lambda *_: stop.update(flag=True))
     log.info("worker started provider=%s rpm=%d", s.provider_mode, s.provider_rpm)
     while not stop["flag"]:
         try:
-            state = run_step(worker, scheduler)
+            state = run_step(worker, scheduler, dispatch)
         except redis.RedisError as exc:
             log.error("redis unavailable (%s); retrying in 5s", type(exc).__name__)
             time.sleep(5)

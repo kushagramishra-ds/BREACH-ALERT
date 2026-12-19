@@ -45,6 +45,19 @@ class Settings(BaseSettings):
     scheduler_enabled: bool = True
     scheduler_hour_utc: int = Field(default=2, ge=0, le=23)
 
+    # --- Milestone 8: notifications (mock by default; real credentials optional) ---
+    email_provider: str = "mock"  # mock | sendgrid
+    sendgrid_api_key: str | None = None
+    email_from: str = "alerts@breachalert.example"
+    sms_provider: str = "mock"  # mock | twilio
+    twilio_account_sid: str | None = None
+    twilio_auth_token: str | None = None
+    twilio_from_number: str | None = None
+    notify_max_attempts: int = Field(default=5, ge=1, le=20)
+    notify_backoff_base_seconds: int = Field(default=60, ge=1)
+    notify_backoff_max_seconds: int = Field(default=3600, ge=1)
+    notify_claim_seconds: int = Field(default=120, ge=10)  # a crashed sender's claim expires after this
+
     @field_validator("provider_mode")
     @classmethod
     def provider_mode_allowed(cls, value: str) -> str:

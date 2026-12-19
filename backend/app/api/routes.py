@@ -33,6 +33,7 @@ from backend.app.core.errors import ApiProblem, forbidden, not_found, service_un
 from backend.app.schemas.auth import RegisterResponse, UserResponse
 from backend.app.schemas.exposures import ExposureListResponse, ExposureResponse
 from backend.app.schemas.notifications import NotificationListResponse, NotificationResponse
+from backend.app.services.recommendations import recommend_text
 from backend.app.schemas.plan import PlanResponse, entitlements_for
 from backend.app.schemas.watches import (
     ScanListResponse,
@@ -283,7 +284,9 @@ async def trigger_scan(watch_id: str = Path(...), request: Request = None) -> JS
     }
     svc.scans.append(scan_record)
 
+    breach_by_name = {b.name: b for b in result.breaches}
     for exp in result.new_exposures:
+        classes = list(breach_by_name[exp.breach_name].data_classes) if exp.breach_name in breach_by_name else []
         svc.exposures.append(
             {
                 "id": f"exp_{uuid4().hex[:12]}",
@@ -292,10 +295,10 @@ async def trigger_scan(watch_id: str = Path(...), request: Request = None) -> JS
                 "breach_name": exp.breach_name,
                 "breach_date": None,
                 "added_date": None,
-                "data_classes": [],
+                "data_classes": classes,
                 "first_seen_at": exp.first_seen_at,
                 "last_scan_at": result.processing_time or queued_at.isoformat(),
-                "recommendations": [],
+                "recommendations": recommend_text(classes),
                 "provider": "mock",
                 "provider_url": None,
             }

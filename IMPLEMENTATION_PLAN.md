@@ -4,7 +4,7 @@
 **Execution environment:** Antigravity IDE, local Windows development workstation  
 **Primary specification:** Supplied BreachAlert student resource pack  
 **Delivery approach:** Modular monolith, milestone-based, test-first where practical  
-**Status:** Milestone 7 complete and verified on real Redis
+**Status:** Milestone 8 complete (mock delivery; live SendGrid/Twilio unverified)
 
 ---
 
@@ -833,4 +833,12 @@ Stop at every milestone gate and wait for owner approval before proceeding to th
 - Credentials: password absent from API, worker and Redis logs, `/ready` output, tracked files and all Git history; `.env` ignored and untracked; `.env.example` placeholders only; Redis bound to 127.0.0.1 and rejects unauthenticated clients.
 - Hardening from this pass: the Redis password was passed as a command-line argument (visible via `docker inspect`/`docker top`); `docker-compose.yml` now reads it from the environment. Queued data survived the container recreate.
 - Remaining note: the password is still in the container's environment (standard for the official image and visible to anyone with Docker access on this machine); use Docker secrets or a managed Redis in deployment (M12). There is no API Dockerfile yet, so the API and worker run as local processes against Compose Redis (M12).
+
+### Milestone 8 — Notifications and actionable recommendations (2026-12-20)
+**Status:** complete with mock delivery; real SendGrid/Twilio adapters covered by mocked-HTTP tests only  
+**Files:** `backend/app/notifications/{base,senders,templates,outbox}.py`, `services/{recommendations,scan_results}.py`, `db/models.py` (NotificationDelivery, `users.phone_encrypted`), `migrations/versions/0002_*`, `jobs/runner.py` (persist results + dispatch), `core/config.py`, `api/routes.py` (mock scan returns recommendations), `docs/notifications.md`, tests in `backend/tests/notifications/` and `backend/tests/jobs/test_m8_flow.py`  
+**Tests:** 238 passed, 0 skipped (real Redis); 27 new  
+**Security/privacy:** no addresses/phones/keys in logs, errors or DB error fields (tested); masked watched address in messages; real providers require credentials (no silent mock fallback); found and fixed naive/aware datetime mix when aggregating delivery state on SQLite  
+**Open:** phone number entry + verification flow; DB-backed notification API; live provider verification; deliveries run inside the worker loop (dedicated process later)  
+**Next milestone (not started):** Milestone 9 — Frontend application
 

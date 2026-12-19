@@ -84,6 +84,8 @@ class User(Base):
     password_hash: Mapped[str] = mapped_column(Text, nullable=False)
     plan: Mapped[Plan] = mapped_column(Enum(Plan), default=Plan.FREE, nullable=False)
     plan_entitlements: Mapped[Optional[dict]] = mapped_column(JSON, nullable=True)
+    # Optional SMS destination (Family plan); encrypted like emails. Never logged.
+    phone_encrypted: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, nullable=False)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=_utcnow, onupdate=_utcnow, nullable=False
@@ -245,8 +247,43 @@ class Notification(Base):
     delivered_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
 
     watch: Mapped["WatchedEmail"] = relationship("WatchedEmail", back_populates="notifications")
+    deliveries: Mapped[list["NotificationDelivery"]] = relationship(
+        "NotificationDelivery", back_populates="notification", cascade="all, delete-orphan"
+    )
 
     __table_args__ = (
         UniqueConstraint("watch_id", "breach_name", name="uq_notifications_watch_breach"),
         CheckConstraint("attempts >= 0", name="ck_notifications_attempts_non_negative"),
     )
+
+
+class NotificationDelivery(Base):
+    """One delivery attempt-track per channel for a logical alert (Notification).
+
+    Notification is unique per (watch_id, breach_name): that is the logical alert.
+    Retries touch only this row, so a retry can never create a second logical alert.
+    """
+
+    __tablename__ = "notification_deliveries"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    notification_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("notifications.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    channel: Mapped[NotificationChannel] = mapped_column(Enum(NotificationChannel), nullable=False)
+    status: Mapped[NotificationStatus] = mapped_column(
+        Enum(NotificationStatus), default=NotificationStatus.PENDING, nullable=False
+    )
+    attempts: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    next_attempt_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, nullable=False, index=True)
+    last_error: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    delivered_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, nullable=False)
+
+    notification: Mapped["Notification"] = relationship("Notification", back_populates="deliveries")
+
+    __table_args__ = (
+        UniqueConstraint("notification_id", "channel", name="uq_deliveries_notification_channel"),
+        CheckConstraint("attempts >= 0", name="ck_deliveries_attempts_non_negative"),
+    )
+
