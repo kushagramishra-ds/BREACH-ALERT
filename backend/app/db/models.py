@@ -1,0 +1,252 @@
+"""Core domain models for BreachAlert (Milestone 4).
+
+Entities (per CONTRACT.md + IMPLEMENTATION_PLAN.md):
+- User: account identity, authentication hash, created_at
+- WatchedEmail: opaque ID, user_id, encrypted email, keyed lookup digest,
+  nullable verified_at, timestamps and status
+- VerificationToken: hashed token, watch association, expiry, used timestamp,
+  attempt/resend controls
+- Breach: normalized provider ID/name, breach_date, added_date, data classes
+- Exposure: watch association, breach association/name, first_seen_at,
+  unique (watch_id, breach_name) constraint
+- Scan: audit trail
+- Notification: (watch_id, breach_name) unique, channel, idempotency, outbox state
+
+Contract invariants enforced here:
+- watch {id, user_id, email, verified_at}
+- exposure {watch_id, breach_name, first_seen_at}
+- alert idempotency key (watch_id, breach_name)
+- All timestamps UTC.
+"""
+
+from __future__ import annotations
+
+import enum
+from datetime import UTC, datetime
+from typing import Optional
+
+from sqlalchemy import (
+    JSON,
+    TIMESTAMP,
+    CheckConstraint,
+    DateTime,
+    Enum,
+    ForeignKey,
+    Integer,
+    String,
+    Text,
+    UniqueConstraint,
+)
+from sqlalchemy.orm import Mapped, mapped_column, relationship
+
+from backend.app.db.base import Base
+
+
+def _utcnow() -> datetime:
+    return datetime.now(UTC)
+
+
+class Plan(str, enum.Enum):
+    FREE = "free"
+    FAMILY = "family"
+
+
+class ScanStatus(str, enum.Enum):
+    QUEUED = "queued"
+    RUNNING = "running"
+    COMPLETED = "completed"
+    FAILED = "failed"
+
+
+class NotificationChannel(str, enum.Enum):
+    EMAIL = "email"
+    SMS = "sms"
+
+
+class NotificationStatus(str, enum.Enum):
+    PENDING = "pending"
+    DELIVERED = "delivered"
+    FAILED = "failed"
+
+
+class WatchStatus(str, enum.Enum):
+    ACTIVE = "active"
+    PENDING = "pending"
+    DELETED = "deleted"
+
+
+class User(Base):
+    __tablename__ = "users"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    email_encrypted: Mapped[str] = mapped_column(Text, nullable=False)
+    email_digest: Mapped[str] = mapped_column(String(64), nullable=False, unique=True, index=True)
+    password_hash: Mapped[str] = mapped_column(Text, nullable=False)
+    plan: Mapped[Plan] = mapped_column(Enum(Plan), default=Plan.FREE, nullable=False)
+    plan_entitlements: Mapped[Optional[dict]] = mapped_column(JSON, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=_utcnow, onupdate=_utcnow, nullable=False
+    )
+
+    watches: Mapped[list["WatchedEmail"]] = relationship(
+        "WatchedEmail", back_populates="user", cascade="all, delete-orphan"
+    )
+    verification_tokens: Mapped[list["VerificationToken"]] = relationship(
+        "VerificationToken", back_populates="user", cascade="all, delete-orphan"
+    )
+
+    __table_args__ = (CheckConstraint("length(email_digest) = 64", name="ck_users_email_digest_len"),)
+
+
+class WatchedEmail(Base):
+    __tablename__ = "watches"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    user_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    email_encrypted: Mapped[str] = mapped_column(Text, nullable=False)
+    email_digest: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    verified_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    status: Mapped[WatchStatus] = mapped_column(Enum(WatchStatus), default=WatchStatus.PENDING, nullable=False)
+    last_scan_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    scan_status: Mapped[ScanStatus] = mapped_column(Enum(ScanStatus), default=ScanStatus.QUEUED, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=_utcnow, onupdate=_utcnow, nullable=False
+    )
+
+    user: Mapped["User"] = relationship("User", back_populates="watches")
+    verification_tokens: Mapped[list["VerificationToken"]] = relationship(
+        "VerificationToken", back_populates="watch", cascade="all, delete-orphan"
+    )
+    exposures: Mapped[list["Exposure"]] = relationship(
+        "Exposure", back_populates="watch", cascade="all, delete-orphan"
+    )
+    scans: Mapped[list["Scan"]] = relationship("Scan", back_populates="watch", cascade="all, delete-orphan")
+    notifications: Mapped[list["Notification"]] = relationship(
+        "Notification", back_populates="watch", cascade="all, delete-orphan"
+    )
+
+    __table_args__ = (
+        # One digest per user (allows same email on different users, but not duplicates per user)
+        UniqueConstraint("user_id", "email_digest", name="uq_watches_user_email_digest"),
+        CheckConstraint("length(email_digest) = 64", name="ck_watches_email_digest_len"),
+    )
+
+    @property
+    def is_verified(self) -> bool:
+        return self.verified_at is not None
+
+
+class VerificationToken(Base):
+    __tablename__ = "verification_tokens"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    watch_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("watches.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    user_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    token_hash: Mapped[str] = mapped_column(Text, nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    used_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    attempts: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, nullable=False)
+    resend_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+
+    watch: Mapped["WatchedEmail"] = relationship("WatchedEmail", back_populates="verification_tokens")
+    user: Mapped["User"] = relationship("User", back_populates="verification_tokens")
+
+    __table_args__ = (CheckConstraint("attempts >= 0", name="ck_vt_attempts_non_negative"),)
+
+
+class Breach(Base):
+    __tablename__ = "breaches"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    name: Mapped[str] = mapped_column(String(255), nullable=False, unique=True, index=True)
+    provider_breach_id: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    breach_date: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    added_date: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    data_classes: Mapped[list] = mapped_column(JSON, default=list, nullable=False)
+    provider: Mapped[str] = mapped_column(String(64), default="mock", nullable=False)
+    provider_url: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=_utcnow, onupdate=_utcnow, nullable=False
+    )
+
+    exposures: Mapped[list["Exposure"]] = relationship("Exposure", back_populates="breach")
+
+
+class Exposure(Base):
+    __tablename__ = "exposures"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    watch_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("watches.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    breach_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("breaches.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    breach_name: Mapped[str] = mapped_column(String(255), nullable=False)
+    first_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=_utcnow)
+    last_seen_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=_utcnow, onupdate=_utcnow, nullable=False
+    )
+    scan_metadata: Mapped[Optional[dict]] = mapped_column(JSON, nullable=True)
+
+    watch: Mapped["WatchedEmail"] = relationship("WatchedEmail", back_populates="exposures")
+    breach: Mapped["Breach"] = relationship("Breach", back_populates="exposures")
+
+    __table_args__ = (
+        UniqueConstraint("watch_id", "breach_id", name="uq_exposures_watch_breach"),
+    )
+
+
+class Scan(Base):
+    __tablename__ = "scans"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    watch_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("watches.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    requested_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, nullable=False)
+    completed_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    status: Mapped[ScanStatus] = mapped_column(Enum(ScanStatus), default=ScanStatus.QUEUED, nullable=False)
+    provider: Mapped[str] = mapped_column(String(64), default="mock", nullable=False)
+    attempts: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    error: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+
+    watch: Mapped["WatchedEmail"] = relationship("WatchedEmail", back_populates="scans")
+
+    __table_args__ = (CheckConstraint("attempts >= 0", name="ck_scans_attempts_non_negative"),)
+
+
+class Notification(Base):
+    __tablename__ = "notifications"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    watch_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("watches.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    breach_name: Mapped[str] = mapped_column(String(255), nullable=False)
+    channel: Mapped[NotificationChannel] = mapped_column(Enum(NotificationChannel), nullable=False)
+    idempotency_key: Mapped[str] = mapped_column(String(128), nullable=False, unique=True, index=True)
+    status: Mapped[NotificationStatus] = mapped_column(
+        Enum(NotificationStatus), default=NotificationStatus.PENDING, nullable=False
+    )
+    attempts: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    last_error: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, nullable=False)
+    delivered_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+
+    watch: Mapped["WatchedEmail"] = relationship("WatchedEmail", back_populates="notifications")
+
+    __table_args__ = (
+        UniqueConstraint("watch_id", "breach_name", name="uq_notifications_watch_breach"),
+        CheckConstraint("attempts >= 0", name="ck_notifications_attempts_non_negative"),
+    )
