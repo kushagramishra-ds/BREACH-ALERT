@@ -29,7 +29,7 @@ backend/
 ```bash
 # From project root
 py -m pip install -r requirements.txt
-py -m uvicorn backend.app.main:create_app --factory --reload
+py -m uvicorn backend.app.main:create_app --factory --reload --no-proxy-headers
 ```
 Or use the TestClient-based smoke tests.
 

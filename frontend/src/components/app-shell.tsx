@@ -32,7 +32,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   }
 
   async function logout() {
-    await api("/auth/logout", { method: "POST" });
+    try { await api("/auth/logout", { method: "POST" }); } catch { /* already expired or offline: leave anyway */ }
     hardNavigate("/login"); // full reload clears cached per-user state
   }
 

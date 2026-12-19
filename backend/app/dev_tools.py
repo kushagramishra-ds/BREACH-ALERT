@@ -25,7 +25,6 @@ def setup() -> None:
         "BREACHALERT_ENCRYPTION_KEY": Fernet.generate_key().decode(),
         "BREACHALERT_HMAC_KEY": secrets.token_hex(32),
         "BREACHALERT_DATABASE_URL": "sqlite:///./breachalert-dev.db",
-        "BREACHALERT_TRUSTED_PROXY_HOPS": "1",  # the Next.js dev proxy appends the client address
     }
     lines = [f"{k}={v}" for k, v in add.items() if k not in have]
     if lines:
@@ -54,6 +53,9 @@ def seed() -> None:
         user = db.scalar(select(User).where(User.email_digest == email_digest(DEMO_EMAIL)))
         if user is None:
             user = register(db, DEMO_EMAIL, DEMO_PASSWORD, plan="family").user
+        if user.email_verified_at is None:  # the demo account is simulated: no mailbox to confirm
+            user.email_verified_at = datetime.now(timezone.utc)
+            db.commit()
         now = datetime.now(timezone.utc)
         provider = MockProvider.from_fixture()
         for wid, email in (("a1", "alex@example.test"), ("a2", "sam@example.test")):  # ids match the fixture

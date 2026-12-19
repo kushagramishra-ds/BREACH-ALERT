@@ -15,6 +15,8 @@ from __future__ import annotations
 from sqlalchemy import delete
 from sqlalchemy.orm import Session
 
+from backend.app.services import audit
+
 from backend.app.db.models import (
     WatchedEmail,
     VerificationToken,
@@ -24,6 +26,7 @@ from backend.app.db.models import (
     NotificationDelivery,
     AuthSession,
     PasswordResetToken,
+    EmailVerificationToken,
     User,
 )
 
@@ -67,6 +70,8 @@ def delete_account(db: Session, user_id: str) -> bool:
     )))
     db.execute(delete(AuthSession).where(AuthSession.user_id == user_id))
     db.execute(delete(PasswordResetToken).where(PasswordResetToken.user_id == user_id))
+    db.execute(delete(EmailVerificationToken).where(EmailVerificationToken.user_id == user_id))
+    audit.anonymise_user(db, user_id)
     db.execute(delete(Notification).where(Notification.watch_id.in_(
         db.query(WatchedEmail.id).filter(WatchedEmail.user_id == user_id)
     )))

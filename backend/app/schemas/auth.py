@@ -47,3 +47,19 @@ class PasswordResetRequested(BaseModel):
     accepted: bool = True
     dev_reset_token: str | None = None  # only outside production with mock email
 
+
+class RegisterAccepted(BaseModel):
+    """Identical for new and existing addresses; the outcome is only ever sent to the address owner."""
+    accepted: bool = True
+    dev_verification_token: str | None = None  # only outside production with mock email
+
+
+class EmailRequest(BaseModel):
+    email: str = Field(min_length=3, max_length=320)
+
+
+class EmailVerifyConfirm(BaseModel):
+    token: str = Field(min_length=16, max_length=200)
+    # Set at confirmation, so a password someone else submitted when pre-registering this address is discarded.
+    password: str = Field(min_length=12, max_length=128)
+

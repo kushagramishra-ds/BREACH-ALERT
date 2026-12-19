@@ -7,7 +7,7 @@ from typing import Iterator
 from fastapi import Depends, Request, Response
 from sqlalchemy.orm import Session
 
-from backend.app.core import session as sess
+from backend.app.core import session as sess, throttle
 from backend.app.core.config import get_settings
 from backend.app.core.errors import ApiProblem, auth_required, forbidden
 from backend.app.db.models import User
@@ -73,3 +73,18 @@ def client_ip(request: Request) -> str:
 
 def problem(status: int, title: str, detail: str, kind: str) -> ApiProblem:
     return ApiProblem(status, title, detail, kind)
+
+
+def get_limiter(request: Request, db: Session = Depends(get_db)) -> throttle.Limiter:
+    """Redis-backed limiter (atomic) unless the database store is explicitly selected."""
+    s = get_settings()
+    if s.throttle_backend == "database":
+        return throttle.Limiter(db)
+    client = getattr(request.app.state, "redis", None)
+    if client is None:
+        if not s.redis_url:
+            raise ApiProblem(503, "Service Unavailable", "Sign-in is temporarily unavailable", "service-unavailable")
+        from backend.app.jobs.redis_client import get_redis
+        client = request.app.state.redis = get_redis(s.redis_url)
+    return throttle.Limiter(db, client)
+

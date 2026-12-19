@@ -20,6 +20,7 @@ from sqlalchemy.pool import StaticPool
 
 from backend.app.api.deps import get_db
 from backend.app.core import config, throttle
+from backend.app.core.security import email_digest
 from backend.app.db.base import Base
 from backend.app.db.models import AuthSession, AuthThrottle, PasswordResetToken, User
 from backend.app.main import create_app
@@ -30,7 +31,9 @@ EMAIL = "owner@example.test"
 
 
 @pytest.fixture
-def env():
+def env(monkeypatch):
+    monkeypatch.setenv("BREACHALERT_THROTTLE_BACKEND", "database")  # Redis limiter has its own tests
+    config.get_settings.cache_clear()
     eng = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
     Base.metadata.create_all(eng)
     Session = sessionmaker(bind=eng)
@@ -62,8 +65,18 @@ def _reset_settings():
 
 def register(app, email=EMAIL):
     c = TestClient(app)
-    assert c.post("/api/v1/auth/register", json={"email": email, "password": PW}).status_code == 201
+    r = c.post("/api/v1/auth/register", json={"email": email, "password": PW})
+    assert r.status_code == 202
+    assert c.post("/api/v1/auth/verify-email", json={"token": r.json()["dev_verification_token"], "password": PW}).status_code == 204
+    assert c.post("/api/v1/auth/login", json={"email": email, "password": PW}).status_code == 200
     return c
+
+
+def mark_verified(Session, email):
+    with Session() as db:
+        u = db.scalar(select(User).where(User.email_digest == email_digest(email)))
+        u.email_verified_at = datetime.now(timezone.utc)
+        db.commit()
 
 
 def login(app, email=EMAIL, password=PW, **kw):
@@ -310,7 +323,8 @@ def test_reset_request_looks_identical_for_known_and_unknown(env):
     _, unknown = request_reset(app, "ghost@example.test")
     assert known.status_code == unknown.status_code == 202
     assert set(known.json()) == set(unknown.json()) == {"accepted", "dev_reset_token"}
-    assert len(app.state.senders["email"].sent) == 1            # mail only goes to the real account
+    resets = [m for m in app.state.senders["email"].sent if m.subject.startswith("Reset")]
+    assert len(resets) == 1                                      # mail only goes to the real account
 
 
 def test_reset_flow_end_to_end_and_token_is_single_use(env):
@@ -402,7 +416,8 @@ def cookie_headers(resp):
 
 def test_development_cookie_flags(env):
     app, _ = env
-    r = TestClient(app).post("/api/v1/auth/register", json={"email": EMAIL, "password": PW})
+    register(app)
+    r = TestClient(app).post("/api/v1/auth/login", json={"email": EMAIL, "password": PW})
     ck = cookie_headers(r)
     s, csrf = ck["ba_session"].lower(), ck["ba_csrf"].lower()
     assert "httponly" in s and "samesite=lax" in s and "path=/" in s and "max-age=43200" in s and "secure" not in s
@@ -412,8 +427,11 @@ def test_development_cookie_flags(env):
 def test_production_cookies_are_secure_and_host_prefixed(env, monkeypatch):
     settings_env(monkeypatch, ENV="production")
     app, _ = env
-    r = TestClient(app, base_url="https://testserver").post("/api/v1/auth/register", json={"email": EMAIL, "password": PW})
-    assert r.status_code == 201
+    c = TestClient(app, base_url="https://testserver")
+    assert c.post("/api/v1/auth/register", json={"email": EMAIL, "password": PW}).status_code == 202
+    mark_verified(env[1], EMAIL)  # production never echoes tokens
+    r = c.post("/api/v1/auth/login", json={"email": EMAIL, "password": PW})
+    assert r.status_code == 200
     ck = cookie_headers(r)
     s, csrf = ck["__Host-ba_session"].lower(), ck["ba_csrf"].lower()
     assert "secure" in s and "httponly" in s and "samesite=lax" in s and "domain=" not in s and "path=/" in s

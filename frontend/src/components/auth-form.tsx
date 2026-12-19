@@ -9,7 +9,7 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { hardNavigate, api, errorText } from "@/lib/api";
+import { ApiError, hardNavigate, api, errorText } from "@/lib/api";
 
 export function AuthForm({ mode }: { mode: "login" | "register" }) {
   const params = useSearchParams();
@@ -17,7 +17,18 @@ export function AuthForm({ mode }: { mode: "login" | "register" }) {
   const [password, setPassword] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [sent, setSent] = useState<{ devToken: string | null } | null>(null);
+  const [unverified, setUnverified] = useState(false);
   const register = mode === "register";
+
+  async function resend() {
+    setBusy(true);
+    try {
+      const r = await api<{ dev_verification_token: string | null }>("/auth/verify-email/resend", { method: "POST", body: { email } });
+      setUnverified(false); setError(null); setSent({ devToken: r.dev_verification_token });
+    } catch (err) { setError(errorText(err)); }
+    setBusy(false);
+  }
 
   async function submit(e: React.FormEvent) {
     e.preventDefault();
@@ -25,14 +36,39 @@ export function AuthForm({ mode }: { mode: "login" | "register" }) {
     if (register && password.length < 12) return setError("Use a password of at least 12 characters.");
     setBusy(true);
     try {
-      await api(`/auth/${mode}`, { method: "POST", body: { email, password } });
+      if (register) {
+        // Same answer whether or not the address is already registered; nothing is signed in until the email is confirmed.
+        const r = await api<{ dev_verification_token: string | null }>("/auth/register", { method: "POST", body: { email, password } });
+        setSent({ devToken: r.dev_verification_token });
+        setBusy(false);
+        return;
+      }
+      await api("/auth/login", { method: "POST", body: { email, password } });
       const next = params.get("next");
       // Full page load: drops any client state kept from before sign-in (and from other users).
       hardNavigate(next && next.startsWith("/") && !next.startsWith("//") ? next : "/");
     } catch (err) {
+      setUnverified(err instanceof ApiError && err.kind === "email-not-verified");
       setError(errorText(err));
       setBusy(false);
     }
+  }
+
+  if (sent) {
+    return (
+      <main className="grid min-h-screen place-items-center p-4">
+        <Card className="w-full max-w-sm">
+          <CardHeader><CardTitle>Check your email</CardTitle><CardDescription>One more step.</CardDescription></CardHeader>
+          <CardContent className="space-y-3 text-sm">
+            <Alert role="status"><AlertDescription>
+              If this address can be used, we have sent a message to it. Follow the link inside to finish.
+              {sent.devToken && <> <Link className="underline" href={`/verify-email?token=${sent.devToken}`}>Development: open the confirmation link</Link>.</>}
+            </AlertDescription></Alert>
+            <Link className="underline" href="/login">Back to sign in</Link>
+          </CardContent>
+        </Card>
+      </main>
+    );
   }
 
   return (
@@ -45,7 +81,9 @@ export function AuthForm({ mode }: { mode: "login" | "register" }) {
         </CardHeader>
         <CardContent>
           <form onSubmit={submit} className="space-y-4" noValidate>
-            {error && <Alert variant="destructive" role="alert"><AlertDescription>{error}</AlertDescription></Alert>}
+            {error && <Alert variant="destructive" role="alert"><AlertDescription>{error}
+              {unverified && <> <button type="button" className="underline" onClick={resend} disabled={busy}>Send a new confirmation link</button></>}
+            </AlertDescription></Alert>}
             <div className="space-y-2">
               <Label htmlFor="email">Email</Label>
               <Input id="email" type="email" autoComplete="email" required value={email} onChange={(e) => setEmail(e.target.value)} />

@@ -25,6 +25,9 @@ class Settings(BaseSettings):
     session_idle_seconds: int = Field(default=2 * 3600, ge=60)   # inactivity timeout
     password_reset_ttl_minutes: int = Field(default=30, ge=5, le=240)
     cookie_secure: bool | None = None  # None = secure in production only; set true behind HTTPS in staging
+    throttle_backend: str = "redis"  # redis (atomic, required in production) | database (local use without Redis)
+    email_verification_ttl_hours: int = Field(default=24, ge=1, le=168)
+    audit_retention_days: int = Field(default=180, ge=1)
     trusted_proxy_hops: int = Field(default=0, ge=0, le=5)  # reverse proxies that append X-Forwarded-For
     frontend_url: str = "http://localhost:3000"
     cors_origins: str = "http://localhost:5173,http://localhost:3000"
@@ -71,6 +74,13 @@ class Settings(BaseSettings):
         allowed = {"mock", "hibp"}
         if value not in allowed:
             raise ValueError(f"provider_mode must be one of {sorted(allowed)}")
+        return value
+
+    @field_validator("throttle_backend")
+    @classmethod
+    def throttle_backend_allowed(cls, value: str) -> str:
+        if value not in {"redis", "database"}:
+            raise ValueError("throttle_backend must be 'redis' or 'database'")
         return value
 
     @property

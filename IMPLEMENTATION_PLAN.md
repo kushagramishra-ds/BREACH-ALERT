@@ -857,3 +857,10 @@ Stop at every milestone gate and wait for owner approval before proceeding to th
 **Tests:** 240 passed, 0 skipped (real Redis); ~40 new auth tests (expiry, token reuse, logout with copied cookie, rate limits, spoofed XF). Live via Next proxy: logout invalidates copied cookie, 6th bad login 429 + Retry-After, lock blocks correct password, other users unaffected, reset single-use, no passwords/tokens in logs. Frontend lint and build clean.
 **Next milestone (not started):** Milestone 10 — Plans and optional sandbox billing
 
+### Security review pass (2026-12-20, before M10)
+**Status:** complete; details, thresholds and the BLOCKER/HIGH/MEDIUM/DEFERRED list in `docs/security.md`
+**Delivered:** generic registration (no enumeration); email verification (single-use, 24 h, digest-only) with password set at confirmation (closes pre-hijacking); atomic Redis throttling (Lua) with per-(account, IP) lockouts so strangers cannot lock owners out, fail-closed; audit trail (`audit_events`, migration 0005); migrations 0001-0005 verified on real PostgreSQL 16 incl. rollback, mid-migration failure and recovery; 24 frontend tests (Vitest); breached-password recommendation (not implemented).
+**Found by live testing:** uvicorn proxy headers let a client-supplied X-Forwarded-For replace its IP (fixed: `python -m backend.app.asgi`, tested); Next dev rewrite forwards a client XFF unchanged (dev hops stay 0); model/migration enum drift; app-shell sign-out got stuck when the session had already expired.
+**Tests:** backend 275 passed, 0 skipped (real Redis and real PostgreSQL); frontend 24 passed, lint, tsc and build clean; live run through Next proxy on Postgres + Redis.
+**Next milestone (not started):** Milestone 10 — Plans and optional sandbox billing
+

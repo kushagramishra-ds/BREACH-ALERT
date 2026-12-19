@@ -82,12 +82,14 @@ class User(Base):
     email_encrypted: Mapped[str] = mapped_column(Text, nullable=False)
     email_digest: Mapped[str] = mapped_column(String(64), nullable=False, unique=True, index=True)
     password_hash: Mapped[str] = mapped_column(Text, nullable=False)
-    plan: Mapped[Plan] = mapped_column(Enum(Plan), default=Plan.FREE, nullable=False)
+    plan: Mapped[Plan] = mapped_column(Enum(Plan, native_enum=False, length=16), default=Plan.FREE, nullable=False)
     plan_entitlements: Mapped[Optional[dict]] = mapped_column(JSON, nullable=True)
     # Optional SMS destination (Family plan); encrypted like emails. Never logged.
     phone_encrypted: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     # Explicit opt-in to sending watched emails to HIBP (direct lookup). None = not consented.
     hibp_consent_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    # Set when the owner proves control of the address; login is refused until then.
+    email_verified_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, nullable=False)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=_utcnow, onupdate=_utcnow, nullable=False
@@ -98,6 +100,7 @@ class User(Base):
     )
     auth_sessions: Mapped[list["AuthSession"]] = relationship(cascade="all, delete-orphan")
     password_reset_tokens: Mapped[list["PasswordResetToken"]] = relationship(cascade="all, delete-orphan")
+    email_verification_tokens: Mapped[list["EmailVerificationToken"]] = relationship(cascade="all, delete-orphan")
     verification_tokens: Mapped[list["VerificationToken"]] = relationship(
         "VerificationToken", back_populates="user", cascade="all, delete-orphan"
     )
@@ -115,9 +118,9 @@ class WatchedEmail(Base):
     email_encrypted: Mapped[str] = mapped_column(Text, nullable=False)
     email_digest: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
     verified_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
-    status: Mapped[WatchStatus] = mapped_column(Enum(WatchStatus), default=WatchStatus.PENDING, nullable=False)
+    status: Mapped[WatchStatus] = mapped_column(Enum(WatchStatus, native_enum=False, length=16), default=WatchStatus.PENDING, nullable=False)
     last_scan_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
-    scan_status: Mapped[ScanStatus] = mapped_column(Enum(ScanStatus), default=ScanStatus.QUEUED, nullable=False)
+    scan_status: Mapped[ScanStatus] = mapped_column(Enum(ScanStatus, native_enum=False, length=16), default=ScanStatus.QUEUED, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, nullable=False)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=_utcnow, onupdate=_utcnow, nullable=False
@@ -222,7 +225,7 @@ class Scan(Base):
     )
     requested_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, nullable=False)
     completed_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
-    status: Mapped[ScanStatus] = mapped_column(Enum(ScanStatus), default=ScanStatus.QUEUED, nullable=False)
+    status: Mapped[ScanStatus] = mapped_column(Enum(ScanStatus, native_enum=False, length=16), default=ScanStatus.QUEUED, nullable=False)
     provider: Mapped[str] = mapped_column(String(64), default="mock", nullable=False)
     attempts: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     error: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
@@ -240,10 +243,10 @@ class Notification(Base):
         String(36), ForeignKey("watches.id", ondelete="CASCADE"), nullable=False, index=True
     )
     breach_name: Mapped[str] = mapped_column(String(255), nullable=False)
-    channel: Mapped[NotificationChannel] = mapped_column(Enum(NotificationChannel), nullable=False)
+    channel: Mapped[NotificationChannel] = mapped_column(Enum(NotificationChannel, native_enum=False, length=16), nullable=False)
     idempotency_key: Mapped[str] = mapped_column(String(128), nullable=False, unique=True, index=True)
     status: Mapped[NotificationStatus] = mapped_column(
-        Enum(NotificationStatus), default=NotificationStatus.PENDING, nullable=False
+        Enum(NotificationStatus, native_enum=False, length=16), default=NotificationStatus.PENDING, nullable=False
     )
     attempts: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     last_error: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
@@ -274,9 +277,9 @@ class NotificationDelivery(Base):
     notification_id: Mapped[str] = mapped_column(
         String(36), ForeignKey("notifications.id", ondelete="CASCADE"), nullable=False, index=True
     )
-    channel: Mapped[NotificationChannel] = mapped_column(Enum(NotificationChannel), nullable=False)
+    channel: Mapped[NotificationChannel] = mapped_column(Enum(NotificationChannel, native_enum=False, length=16), nullable=False)
     status: Mapped[NotificationStatus] = mapped_column(
-        Enum(NotificationStatus), default=NotificationStatus.PENDING, nullable=False
+        Enum(NotificationStatus, native_enum=False, length=16), default=NotificationStatus.PENDING, nullable=False
     )
     attempts: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     next_attempt_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, nullable=False, index=True)
@@ -329,4 +332,32 @@ class PasswordResetToken(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, nullable=False)
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     used_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class EmailVerificationToken(Base):
+    """Single-use, expiring account-email verification token (only a keyed digest is stored)."""
+
+    __tablename__ = "email_verification_tokens"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    user_id: Mapped[str] = mapped_column(String(36), ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    token_hash: Mapped[str] = mapped_column(String(64), nullable=False, unique=True, index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    used_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class AuditEvent(Base):
+    """Security event trail. Holds keyed digests and short codes only: no emails, IPs, tokens or passwords."""
+
+    __tablename__ = "audit_events"
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, nullable=False, index=True)
+    event: Mapped[str] = mapped_column(String(40), nullable=False, index=True)
+    outcome: Mapped[str] = mapped_column(String(20), nullable=False)  # success | failure | blocked
+    user_id: Mapped[Optional[str]] = mapped_column(String(36), nullable=True, index=True)  # no FK: survives deletion, nulled by it
+    acct_digest: Mapped[Optional[str]] = mapped_column(String(64), nullable=True, index=True)
+    ip_digest: Mapped[Optional[str]] = mapped_column(String(64), nullable=True, index=True)
+    detail: Mapped[Optional[str]] = mapped_column(String(60), nullable=True)  # fixed codes, never free text
 

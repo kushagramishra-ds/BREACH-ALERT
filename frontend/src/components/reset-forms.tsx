@@ -9,7 +9,7 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { api, errorText } from "@/lib/api";
+import { ApiError, api, errorText } from "@/lib/api";
 
 function Shell({ title, desc, children }: { title: string; desc: string; children: React.ReactNode }) {
   return (
@@ -85,6 +85,39 @@ export function ResetPasswordForm() {
             <Button type="submit" className="w-full" disabled={busy}>{busy ? "Please wait…" : "Change password"}</Button>
           </form>
         )}
+    </Shell>
+  );
+}
+
+export function VerifyEmail() {
+  const token = useSearchParams().get("token") ?? "";
+  const [pw, setPw] = useState("");
+  const [state, setState] = useState<"form" | "ok" | "bad">(token ? "form" : "bad");
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  // The link alone does nothing (mail scanners that open links cannot use it up): the person must choose a password,
+  // which replaces whatever anyone else submitted when registering this address.
+  async function submit(e: React.FormEvent) {
+    e.preventDefault(); setError(null);
+    if (pw.length < 12) return setError("Use a password of at least 12 characters.");
+    setBusy(true);
+    try { await api("/auth/verify-email", { method: "POST", body: { token, password: pw } }); setState("ok"); }
+    catch (err) { if (err instanceof ApiError && err.status === 400) setState("bad"); else setError(errorText(err)); }
+    setBusy(false);
+  }
+
+  return (
+    <Shell title="Confirm your email" desc="Choose your password to finish creating the account.">
+      {state === "form" && (
+        <form onSubmit={submit} className="space-y-4">
+          {error && <Alert variant="destructive" role="alert"><AlertDescription>{error}</AlertDescription></Alert>}
+          <div className="space-y-2"><Label htmlFor="pw">Password</Label><Input id="pw" type="password" required autoComplete="new-password" value={pw} onChange={(e) => setPw(e.target.value)} /><p className="text-xs text-muted-foreground">At least 12 characters.</p></div>
+          <Button type="submit" className="w-full" disabled={busy}>{busy ? "Please wait…" : "Confirm email"}</Button>
+        </form>
+      )}
+      {state === "ok" && <Alert role="status"><AlertDescription>Email confirmed. <Link className="underline" href="/login">Sign in</Link>.</AlertDescription></Alert>}
+      {state === "bad" && <Alert variant="destructive" role="alert"><AlertDescription>This confirmation link is invalid or has expired. Try to sign in to request a new one.</AlertDescription></Alert>}
     </Shell>
   );
 }

@@ -45,7 +45,8 @@ def register(db: Session, email: str, password: str, plan: str = "free") -> Auth
     # Check for existing account with same digest
     existing = db.query(User).filter(User.email_digest == digest).first()
     if existing:
-        return AuthResult(success=False, error="email_already_registered")
+        hash_password(password)  # same Argon2 work as a real signup: response time does not reveal the account
+        return AuthResult(success=False, user=existing, error="email_already_registered")
 
     encrypted_email = encrypt_email(email.lower())
     pw_hash = hash_password(password)

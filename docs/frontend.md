@@ -7,7 +7,7 @@ Next.js (App Router) + TypeScript + Tailwind + shadcn/ui + Recharts, in `fronten
 python -m backend.app.dev_tools setup        # adds keys + SQLite URL to .env (never overwrites)
 python -m backend.app.dev_tools seed         # demo user (simulated data): demo@example.test / demo-password-123
 docker compose up -d redis                   # needed for scans/queue
-python -m uvicorn backend.app.asgi:app --port 8000
+python -m backend.app.asgi                   # API on :8000 (proxy headers off on purpose, see docs/security.md)
 python -m backend.app.jobs.runner            # worker: scans, alerts, notification delivery
 cd frontend; npm install; npm run dev        # http://localhost:3000   (production: npm run build; npm start)
 ```

@@ -31,7 +31,9 @@ NOTES = NormalizedBreach("FictionalNotes", "2026-02-01", "2026-03-01", ("Email a
 
 
 @pytest.fixture
-def env():
+def env(monkeypatch):
+    monkeypatch.setenv("BREACHALERT_THROTTLE_BACKEND", "database")  # Redis limiter has its own tests
+    config.get_settings.cache_clear()
     eng = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
     Base.metadata.create_all(eng)
     Session = sessionmaker(bind=eng)
@@ -52,7 +54,9 @@ def env():
 def new_client(app, email="owner@example.test"):
     c = TestClient(app)
     r = c.post("/api/v1/auth/register", json={"email": email, "password": PW})
-    assert r.status_code == 201, r.text
+    assert r.status_code == 202, r.text
+    assert c.post("/api/v1/auth/verify-email", json={"token": r.json()["dev_verification_token"], "password": PW}).status_code == 204
+    assert c.post("/api/v1/auth/login", json={"email": email, "password": PW}).status_code == 200
     return c
 
 
@@ -78,10 +82,11 @@ def verify(c, wid):
 
 # --- auth / session / CSRF ----------------------------------------------------------
 
-def test_register_sets_httponly_session_and_readable_csrf_cookie(env):
+def test_login_sets_httponly_session_and_readable_csrf_cookie(env):
+    new_client(env[0], "a@example.test")
     c = TestClient(env[0])
-    r = c.post("/api/v1/auth/register", json={"email": "a@example.test", "password": PW})
-    assert r.status_code == 201 and r.json()["user"]["plan"] == "free"
+    r = c.post("/api/v1/auth/login", json={"email": "a@example.test", "password": PW})
+    assert r.status_code == 200 and r.json()["user"]["plan"] == "free"
     cookies = r.headers.get_list("set-cookie")
     sess_c = next(x for x in cookies if x.startswith("ba_session="))
     csrf_c = next(x for x in cookies if x.startswith("ba_csrf="))
@@ -89,13 +94,12 @@ def test_register_sets_httponly_session_and_readable_csrf_cookie(env):
     assert c.get("/api/v1/auth/me").json()["email"] == "a@example.test"
 
 
-def test_register_validation_and_duplicate(env):
+def test_register_validation(env):
     c = TestClient(env[0])
     assert c.post("/api/v1/auth/register", json={"email": "a@example.test", "password": "short"}).status_code == 422
     assert c.post("/api/v1/auth/register", json={"email": "not-an-email", "password": PW}).status_code == 422
-    assert c.post("/api/v1/auth/register", json={"email": "a@example.test", "password": PW}).status_code == 201
-    d = TestClient(env[0]).post("/api/v1/auth/register", json={"email": "A@example.test", "password": PW})
-    assert d.status_code == 409 and d.json()["error_type"] == "conflict"
+    r = c.post("/api/v1/auth/register", json={"email": "a@example.test", "password": PW})
+    assert r.status_code == 202 and "set-cookie" not in r.headers   # no session until the address is confirmed
 
 
 def test_login_failures_are_indistinguishable_and_logout_ends_session(env):

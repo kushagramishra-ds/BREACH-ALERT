@@ -32,7 +32,7 @@ Use `127.0.0.1`, not `localhost`, in the Redis URLs. On Windows `localhost` trie
 ```powershell
 pip install -r requirements.txt -r requirements-dev.txt
 python -m backend.app.jobs.runner            # worker + scheduler (Ctrl+C finishes the current job)
-uvicorn backend.app.main:create_app --factory   # API; GET /ready shows redis + worker heartbeat
+uvicorn backend.app.main:create_app --factory --no-proxy-headers  # API; GET /ready shows redis + worker heartbeat
 ```
 
 Offline tests (fakeredis) and real-Redis tests:

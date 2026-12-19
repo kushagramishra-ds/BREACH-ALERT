@@ -1,7 +1,13 @@
 """Failure counting and temporary lockouts, stored in the database (works with or without Redis).
 
-Keys are built from keyed digests, so neither emails nor IP addresses are stored. A lockout
-doubles each time it is hit again within 24 h, up to `max_lock`. Callers check the lock
+Two interchangeable stores sit behind `Limiter`: Redis (default; one atomic Lua script per
+hit, so concurrent requests cannot slip past a limit) and the database (explicit opt-in for
+local use without Redis). If Redis is selected but unreachable the limiter fails closed (503).
+
+Keys are built from keyed digests, so neither emails nor IP addresses are stored. Login keys
+are per (account, IP) pair, so an attacker cannot lock the real owner out from their own
+address; a much higher per-account ceiling with a short, non-escalating lock still stops
+distributed guessing. A lockout doubles each time it is hit again within 24 h, up to `max_lock`. Callers check the lock
 *before* verifying a secret, so a locked account gives the same answer for right and wrong
 passwords, and unknown accounts are throttled exactly like real ones (no enumeration).
 """
@@ -26,9 +32,12 @@ class Policy:
     max_lock: int   # cap, seconds
 
 
-LOGIN_ACCOUNT = Policy(limit=5, window=900, base_lock=900, max_lock=86400)
+LOGIN_ACCOUNT = Policy(limit=5, window=900, base_lock=900, max_lock=86400)  # used per (account, IP) pair
+LOGIN_ACCOUNT_ANY_IP = Policy(limit=30, window=3600, base_lock=300, max_lock=900)  # distributed guessing; short on purpose
 LOGIN_IP = Policy(limit=20, window=900, base_lock=900, max_lock=3600)
-RESET_REQUEST_ACCOUNT = Policy(limit=3, window=3600, base_lock=3600, max_lock=86400)
+RESET_REQUEST_ACCOUNT = Policy(limit=3, window=3600, base_lock=3600, max_lock=86400)  # per (account, IP) pair
+MAIL_ACCOUNT = Policy(limit=6, window=3600, base_lock=3600, max_lock=3600)  # per account: mail is silently skipped, never a 429
+REGISTER_IP = Policy(limit=10, window=3600, base_lock=3600, max_lock=86400)
 RESET_REQUEST_IP = Policy(limit=10, window=3600, base_lock=3600, max_lock=86400)
 RESET_CONFIRM_IP = Policy(limit=10, window=900, base_lock=900, max_lock=3600)
 LOCKOUT_MEMORY = timedelta(hours=24)
@@ -76,3 +85,70 @@ def record_failure(db: Session, key: str, policy: Policy, now: Optional[datetime
 def reset(db: Session, key: str) -> None:
     db.execute(delete(AuthThrottle).where(AuthThrottle.key == key))
     db.commit()
+
+
+# ------------------------------------------------------------------ Redis store
+_LUA = """
+local t = tonumber(ARGV[1]); if t < 0 then local r = redis.call('TIME'); t = tonumber(r[1]) + tonumber(r[2]) / 1e6 end
+local limit, window, base, maxlock, memory = tonumber(ARGV[2]), tonumber(ARGV[3]), tonumber(ARGV[4]), tonumber(ARGV[5]), tonumber(ARGV[6])
+local h = redis.call('HMGET', KEYS[1], 'f', 'ws', 'lo', 'lu', 'up')
+local f, ws, lo, lu, up = tonumber(h[1]) or 0, tonumber(h[2]) or t, tonumber(h[3]) or 0, tonumber(h[4]) or 0, tonumber(h[5]) or t
+if t - up > memory then lo = 0 end
+if t - ws > window then f = 0; ws = t end
+f = f + 1
+if f >= limit then
+  lo = lo + 1
+  lu = t + math.min(maxlock, base * 2 ^ (lo - 1))
+  f = 0; ws = t
+end
+redis.call('HSET', KEYS[1], 'f', f, 'ws', ws, 'lo', lo, 'lu', lu, 'up', t)
+redis.call('EXPIRE', KEYS[1], math.ceil(memory + maxlock))
+if lu > t then return math.ceil(lu - t) end
+return 0
+"""
+PREFIX = "ba:auth:"
+
+
+class Limiter:
+    """Failure counting + lockouts. `redis=None` selects the database store."""
+
+    def __init__(self, db: Session, redis=None) -> None:
+        self.db, self.r = db, redis
+        if redis is not None:
+            self._script = redis.register_script(_LUA)
+
+    def _guard(self, fn):
+        import redis as _redis
+        from backend.app.core.errors import service_unavailable
+        try:
+            return fn()
+        except _redis.RedisError:  # fail closed: no throttle means no login
+            raise service_unavailable("Sign-in is temporarily unavailable") from None
+
+    def locked_for(self, *keys: str, now: Optional[datetime] = None) -> int:
+        if self.r is None:
+            return max((retry_after(self.db, k, now) for k in keys), default=0)
+
+        def go():
+            sec, usec = self.r.time()
+            t = now.timestamp() if now else sec + usec / 1e6
+            vals = self.r.pipeline(transaction=False)
+            for k in keys:
+                vals.hget(PREFIX + k, "lu")
+            return max((int(float(v) - t) + 1 for v in vals.execute() if v and float(v) > t), default=0)
+        return self._guard(go)
+
+    def fail(self, key: str, policy: Policy, now: Optional[datetime] = None) -> int:
+        """Count one hit; returns the seconds the key is now locked for (0 if not locked)."""
+        if self.r is None:
+            record_failure(self.db, key, policy, now)
+            return retry_after(self.db, key, now)
+        t = now.timestamp() if now else -1
+        return self._guard(lambda: int(self._script(keys=[PREFIX + key], args=[
+            t, policy.limit, policy.window, policy.base_lock, policy.max_lock, int(LOCKOUT_MEMORY.total_seconds())])))
+
+    def clear(self, key: str) -> None:
+        if self.r is None:
+            reset(self.db, key)
+        else:
+            self._guard(lambda: self.r.delete(PREFIX + key))
