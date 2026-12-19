@@ -33,6 +33,18 @@ class Settings(BaseSettings):
     hibp_default_retry_after_seconds: int = Field(default=60, ge=1, le=3600)
     pwned_passwords_base_url: str = "https://api.pwnedpasswords.com"
 
+    # --- Milestone 7: cache, queue, scheduler (all optional; redis_url enables them) ---
+    cache_ttl_seconds: int = Field(default=3600, ge=1)  # keep below the scheduler interval
+    provider_rpm: int = Field(default=10, ge=1)  # conservative; set to your HIBP plan's RPM
+    queue_max_attempts: int = Field(default=5, ge=1, le=20)
+    queue_max_deferrals: int = Field(default=50, ge=1)  # rate-limit deferrals before dead-letter
+    queue_backoff_base_seconds: int = Field(default=30, ge=1)
+    queue_backoff_max_seconds: int = Field(default=900, ge=1)
+    queue_lease_seconds: int = Field(default=120, ge=5)  # crashed-worker jobs are reclaimed after this
+    config_error_pause_seconds: int = Field(default=900, ge=1)  # pause provider after 401/403
+    scheduler_enabled: bool = True
+    scheduler_hour_utc: int = Field(default=2, ge=0, le=23)
+
     @field_validator("provider_mode")
     @classmethod
     def provider_mode_allowed(cls, value: str) -> str:

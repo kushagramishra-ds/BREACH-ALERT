@@ -115,6 +115,10 @@ class HibpProvider:
             client=client,
         )
 
+    @property
+    def simulated(self) -> bool:
+        return self._simulated
+
     def __repr__(self) -> str:  # never expose the key
         return f"HibpProvider(base_url={self._base_url!r}, api_key={'set' if self._api_key else 'missing'})"
 

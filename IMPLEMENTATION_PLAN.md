@@ -4,7 +4,7 @@
 **Execution environment:** Antigravity IDE, local Windows development workstation  
 **Primary specification:** Supplied BreachAlert student resource pack  
 **Delivery approach:** Modular monolith, milestone-based, test-first where practical  
-**Status:** Milestone 6 complete (mocked HTTP; no live key yet)
+**Status:** Milestone 7 code complete; real-Redis verification pending Docker install
 
 ---
 
@@ -808,4 +808,14 @@ Stop at every milestone gate and wait for owner approval before proceeding to th
 **Security/privacy review:** Found and fixed a leak: httpx INFO logs print the request URL, which contains the email; those loggers are now held at WARNING (tested). Key and email absent from repr, details and logs (tested). Passwords never stored or logged. No real network calls were made  
 **Open issues or decisions needed:** No live verification possible until a key exists (HIBP documents a test key for `hibp-integration-tests.com`); UI opt-in toggle, disclosure and attribution display belong to M9; consent needs to be stored per user (field/migration) when the API wires `run_scan`; HIBP RPM limits per plan are not published on the API page, so the M7 queue rate must come from the subscription status endpoint  
 **Next milestone (not started):** Milestone 7 — Redis cache, rate-limited queue and scheduler
+
+### Milestone 7 — Redis cache, rate-limited queue and scheduler (2026-12-20)
+**Status:** partial — implemented and tested against fakeredis (173 passed); the same tests have not yet run against real Redis because Docker/WSL are not installed on this machine  
+**Source requirements addressed:** Redis cache, bounded rate-limited queue, daily Family-only scheduler (OQ-01), bounded retries with backoff, restart safety, health checks, env configuration  
+**Files inspected/changed:** Created `docker-compose.yml`, `requirements-dev.txt`, `backend/app/jobs/{redis_client,cache,job_queue,rate_limit,handler,worker,scheduler,runner}.py`, `backend/app/services/scan_jobs.py`, `backend/tests/jobs/`, `docs/redis-queue.md`; changed `backend/app/main.py` (`/ready` pings Redis when configured), `core/config.py`, `providers/{mock,hibp}.py` (providers declare `simulated`), `.env.example`, `requirements.txt`  
+**Implementation summary:** Redis 7 in Compose (localhost-only, password, AOF, noeviction, healthcheck). Reliable at-least-once queue with leases, delayed set, dead-letter list and per-watch dedupe; payloads hold ids only. Sliding-window limiter shared across workers plus provider pause on 429/401/403. Worker decision table (ack / defer / backoff-retry / dead-letter / drop). Scheduler with per-day Redis guard and catch-up after restart. Cache keyed by HMAC digest, successes only, simulated and real separated. Runner with graceful shutdown that survives Redis outages  
+**Tests run:** `python -m pytest -q` — 173 passed, 36 skipped (the `[real]` Redis variants, skipped with an explicit reason until `BREACHALERT_TEST_REDIS_URL` is set)  
+**Security/privacy review:** Redis bound to 127.0.0.1 with required password (compose refuses to start without one); no email in keys, payloads, dead letters or logs (tested); handler exceptions log only the class name; cache never stores failures; mocked data cannot be served as real. Found and fixed: cache get/put could disagree on the simulated flag; providers now declare it  
+**Open issues or decisions needed:** Install Docker (steps in `docs/redis-queue.md`) and run the real-Redis tests; per-user HIBP consent storage; wire `on_result` and API scan endpoints to the queue (M8); set `PROVIDER_RPM` from the real HIBP plan; no Dockerfile for the API/worker yet (M12)  
+**Next milestone (not started):** Milestone 8 — Notifications and actionable recommendations
 

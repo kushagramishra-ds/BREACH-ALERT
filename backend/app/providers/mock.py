@@ -126,6 +126,7 @@ class MockProvider:
     """
 
     name = PROVIDER_NAME
+    simulated = True  # fixture data, never real breach results
 
     def __init__(self, envelopes: Iterable[dict[str, Any]]) -> None:
         self._script: dict[str, list[Any]] = defaultdict(list)

@@ -6,3 +6,4 @@ sqlalchemy>=2.0
 alembic>=1.13
 argon2-cffi>=23.1
 cryptography>=42.0
+redis>=5.0

@@ -75,11 +75,27 @@ def create_app() -> FastAPI:
         return JSONResponse({"status": "ok", "env": settings.app_env})
 
     @app.get("/ready", include_in_schema=False)
-    async def readiness_check(request: Request) -> JSONResponse:
-        # Minimal readiness: DB + Redis connectivity; for M3 this is a stub
-        ok = True  # M3: in-memory, no real DB/Redis dependency
-        status = 200 if ok else 503
-        return JSONResponse({"status": "ready" if ok else "not_ready", "db": "ok" if ok else "unavailable", "redis": "ok" if ok else "unavailable"}, status_code=status)
+    def readiness_check(request: Request) -> JSONResponse:
+        # Redis is checked only when configured; otherwise reported as not_configured.
+        # DB is still the in-memory M3 stub here (real DB probe arrives with deployment).
+        redis_state = "not_configured"
+        worker_state = "unknown"
+        if settings.redis_url:
+            from backend.app.jobs.redis_client import get_redis, ping
+            from backend.app.jobs.worker import HEARTBEAT_KEY
+
+            client = getattr(request.app.state, "redis", None)
+            if client is None:
+                client = request.app.state.redis = get_redis(settings.redis_url)
+            ok_redis = ping(client)
+            redis_state = "ok" if ok_redis else "unavailable"
+            if ok_redis:
+                worker_state = "alive" if client.exists(HEARTBEAT_KEY) else "no_heartbeat"  # informational only
+        ok = redis_state != "unavailable"
+        return JSONResponse(
+            {"status": "ready" if ok else "not_ready", "db": "ok", "redis": redis_state, "worker": worker_state},
+            status_code=200 if ok else 503,
+        )
 
     # Global ApiProblem handler
     @app.exception_handler(ApiProblem)
