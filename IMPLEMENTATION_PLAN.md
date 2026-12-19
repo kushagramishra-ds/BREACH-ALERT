@@ -4,7 +4,7 @@
 **Execution environment:** Antigravity IDE, local Windows development workstation  
 **Primary specification:** Supplied BreachAlert student resource pack  
 **Delivery approach:** Modular monolith, milestone-based, test-first where practical  
-**Status:** Milestone 8 complete (mock delivery; live SendGrid/Twilio unverified)
+**Status:** Milestone 9 complete (DB-backed API + frontend; mock/simulated provider)
 
 ---
 
@@ -841,4 +841,13 @@ Stop at every milestone gate and wait for owner approval before proceeding to th
 **Security/privacy:** no addresses/phones/keys in logs, errors or DB error fields (tested); masked watched address in messages; real providers require credentials (no silent mock fallback); found and fixed naive/aware datetime mix when aggregating delivery state on SQLite  
 **Open:** phone number entry + verification flow; DB-backed notification API; live provider verification; deliveries run inside the worker loop (dedicated process later)  
 **Next milestone (not started):** Milestone 9 — Frontend application
+
+### Milestone 9 — DB-backed API and frontend (2026-12-20)
+**Status:** complete
+**Backend:** mock routes replaced by database-backed `/api/v1` (account, plan, watches, verification, scans via queue, exposures, notifications, dashboard summary, HIBP consent). Signed HttpOnly session cookie + double-submit CSRF; every query scoped to the user (others get 404). Per-user `hibp_consent_at` (migration 0003) now drives the worker's `consent_to_share_email`, closing the M6/M7 open item. 18 new API tests; live HTTP run against real uvicorn + worker + Redis: 17/17 checks, no 500s, no emails or tokens in logs.
+**Security fixes found along the way:** `BREACHALERT_ENCRYPTION_KEY` silently fell back to a key committed in source (now fails closed outside pytest); keys/`.env` were read at import time (now per call / at entry points); in-memory SQLite gave each thread its own DB (shared connection); naive/aware datetime comparison in verification tokens on SQLite.
+**Frontend:** Next.js 16 + TypeScript + Tailwind + shadcn/ui + Recharts; pages for auth, dashboard, watches, exposures, settings, verify. Simulated data always labelled; HIBP attribution on real data and in the footer; opt-in with explicit acknowledgement. `docs/frontend.md`.
+**Tests:** backend 242 passed, 0 skipped (real Redis). Frontend lint and build clean. 16 browser checks on Edge (Playwright-core, outside repo) pass; screenshots reviewed at desktop and mobile. Browser testing found 3 real bugs: stale 401 state after login (Next keeps routes mounted), Tailwind not compiled after a config rewrite, serif fallback font.
+**Open:** no automated frontend/browser tests in the repo; no phone entry/verification (SMS has no recipients); no password reset or login throttling; logout is cookie-clearing only (12 h token TTL); live HIBP/SendGrid/Twilio unverified (no credentials); Postgres path and migrations 0002/0003 not run on a real Postgres; API/worker/web have no Dockerfiles yet (M12).
+**Next milestone (not started):** Milestone 10 — Plans and optional sandbox billing
 
