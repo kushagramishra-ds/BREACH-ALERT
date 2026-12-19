@@ -64,7 +64,7 @@ def interpret_envelope(envelope: Any) -> LookupResult:
     """Convert one fixture envelope into a normalized LookupResult. Never raises."""
 
     def fail(outcome: LookupOutcome, detail: str, status: int | None = None) -> LookupResult:
-        return LookupResult(outcome=outcome, provider=PROVIDER_NAME, http_status=status, detail=detail)
+        return LookupResult(outcome=outcome, provider=PROVIDER_NAME, http_status=status, detail=detail, simulated=True)
 
     if not isinstance(envelope, dict):
         return fail(LookupOutcome.MALFORMED, "envelope is not an object")
@@ -89,13 +89,14 @@ def interpret_envelope(envelope: Any) -> LookupResult:
             seen.setdefault(b.name, b)
         breaches = tuple(seen.values())
         outcome = LookupOutcome.MATCH if breaches else LookupOutcome.NO_MATCH
-        return LookupResult(outcome=outcome, provider=PROVIDER_NAME, breaches=breaches, http_status=status)
+        return LookupResult(outcome=outcome, provider=PROVIDER_NAME, breaches=breaches, http_status=status, simulated=True)
 
     if status == 404:
         return LookupResult(
             outcome=LookupOutcome.NO_MATCH,
             provider=PROVIDER_NAME,
             http_status=status,
+            simulated=True,
             detail="no publicly disclosable match (not proof of never breached)",
         )
 
@@ -108,6 +109,7 @@ def interpret_envelope(envelope: Any) -> LookupResult:
             provider=PROVIDER_NAME,
             retry_after_seconds=retry,
             http_status=status,
+            simulated=True,
         )
 
     if status in _STATUS_FAILURES:
@@ -142,7 +144,7 @@ class MockProvider:
     def lookup(self, request: LookupRequest) -> LookupResult:
         script = self._script.get(request.watch_id)
         if not script:
-            return LookupResult(outcome=LookupOutcome.NO_MATCH, provider=self.name, detail="no scripted response")
+            return LookupResult(outcome=LookupOutcome.NO_MATCH, provider=self.name, detail="no scripted response", simulated=True)
         idx = min(self._cursor[request.watch_id], len(script) - 1)
         self._cursor[request.watch_id] += 1
         return interpret_envelope(script[idx])

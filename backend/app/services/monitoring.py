@@ -27,6 +27,7 @@ class MonitoringScan:
     outcome: Optional[LookupOutcome]  # None when the provider was not called
     provider: Optional[str]
     detail: str = ""
+    simulated: bool = False
 
 
 def _to_core(result: LookupResult) -> ProviderResult:
@@ -48,12 +49,13 @@ def run_scan(
     watch: Watch,
     known_exposures: Optional[list[Exposure]] = None,
     now: Optional[str] = None,
+    consent_to_share_email: bool = False,
 ) -> MonitoringScan:
     # Unverified watches never reach the provider.
     if not watch.is_verified:
         empty = ProviderResult(http_status=0, breaches=[], category="error")
         return MonitoringScan(process_scan(watch, empty, known_exposures, now), None, None)
 
-    result = provider.lookup(LookupRequest(watch_id=watch.id, email=watch.email))
+    result = provider.lookup(LookupRequest(watch_id=watch.id, email=watch.email, consent_to_share_email=consent_to_share_email))
     scan = process_scan(watch, _to_core(result), known_exposures, now)
-    return MonitoringScan(scan, result.outcome, result.provider, result.detail)
+    return MonitoringScan(scan, result.outcome, result.provider, result.detail, result.simulated)

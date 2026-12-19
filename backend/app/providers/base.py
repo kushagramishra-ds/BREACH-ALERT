@@ -28,6 +28,7 @@ class LookupOutcome(str, enum.Enum):
     MALFORMED = "malformed"            # response body did not match the adapter contract
     TIMEOUT = "timeout"                # no response within the bounded timeout
     UPSTREAM_ERROR = "upstream_error"  # unexpected status (other 4xx/5xx)
+    CONSENT_REQUIRED = "consent_required"  # user has not opted in to sharing their email with the provider
 
     @property
     def is_success(self) -> bool:
@@ -62,6 +63,9 @@ class LookupRequest:
 
     watch_id: str
     email: str
+    # Explicit opt-in to sending the full address to an external provider.
+    # Adapters that transmit the address (HIBP direct lookup) refuse without it.
+    consent_to_share_email: bool = False
 
 
 @dataclass(frozen=True)
@@ -73,6 +77,8 @@ class LookupResult:
     http_status: Optional[int] = None
     # Safe, non-sensitive diagnostic (never includes emails, keys or bodies).
     detail: str = ""
+    # True when the data is simulated (fixtures / mocked HTTP), never a real breach result.
+    simulated: bool = False
     extra: dict = field(default_factory=dict, compare=False)
 
 

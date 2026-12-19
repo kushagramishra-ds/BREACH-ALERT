@@ -9,7 +9,9 @@ from backend.app.providers.base import (
     LookupResult,
     NormalizedBreach,
 )
+from backend.app.providers.hibp import HibpProvider
 from backend.app.providers.mock import MockProvider
+from backend.app.providers.pwned_passwords import PwnedPasswordsClient
 
 
 def get_provider(mode: str | None = None) -> BreachProvider:
@@ -22,16 +24,20 @@ def get_provider(mode: str | None = None) -> BreachProvider:
     if mode == "mock":
         return MockProvider.from_fixture()
     if mode == "hibp":
-        raise NotImplementedError("HIBP adapter lands in Milestone 6")
+        from backend.app.providers.hibp import HibpProvider
+
+        return HibpProvider.from_settings()
     raise ValueError(f"unknown provider mode: {mode!r}")
 
 
 __all__ = [
     "BreachProvider",
+    "HibpProvider",
     "LookupOutcome",
     "LookupRequest",
     "LookupResult",
     "MockProvider",
     "NormalizedBreach",
+    "PwnedPasswordsClient",
     "get_provider",
 ]

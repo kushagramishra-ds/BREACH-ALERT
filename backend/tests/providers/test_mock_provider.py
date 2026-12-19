@@ -119,8 +119,7 @@ def test_mock_provider_satisfies_interface_and_scripts_in_order():
 
 def test_factory():
     assert isinstance(get_provider("mock"), MockProvider)
-    with pytest.raises(NotImplementedError):
-        get_provider("hibp")
+    assert get_provider("hibp").name == "hibp"
     with pytest.raises(ValueError):
         get_provider("crawler")
 
@@ -169,3 +168,10 @@ def test_monitoring_timeout(watches):
     p = MockProvider([{"email_id": "a1", "simulate_timeout": True}])
     r = run_scan(p, watches["a1"])
     assert r.outcome is O.TIMEOUT and r.scan.status == "error"
+
+
+def test_mock_results_are_flagged_simulated(watches):
+    p = MockProvider.from_fixture()
+    for _ in range(4):
+        assert p.lookup(req()).simulated is True
+    assert run_scan(MockProvider.from_fixture(), watches["a1"]).simulated is True

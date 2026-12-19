@@ -49,3 +49,34 @@ Reads the teaching envelope in `fixtures/provider_responses.json` (this is not t
 ## Tests
 
 `backend/tests/providers/test_mock_provider.py` covers every fixture status, the 4xx/5xx/timeout/malformed cases, scripted ordering, the factory, and monitoring-service behaviour through the interface.
+
+## HIBP live adapter (Milestone 6) — `backend/app/providers/hibp.py`
+
+**Docs consulted 2026-12-20:** https://haveibeenpwned.com/API/v3
+
+| Item | Value |
+|---|---|
+| Endpoint | `GET https://haveibeenpwned.com/api/v3/breachedAccount/{email}?truncateResponse=false` (email URL-encoded as one path segment) |
+| Auth | `hibp-api-key` header (32 hex chars). Needs a Core, Pro or High RPM plan |
+| Required header | descriptive `user-agent`; a missing one can give 403 |
+| Fields used | `Name`, `BreachDate`, `AddedDate`, `DataClasses`; other fields tolerated and dropped |
+| Status codes | 200 results · 400 bad address · 401 missing/invalid key · 403 no UA or no access · 404 no publicly disclosable match · 429 rate limited · 503 down or Cloudflare challenge |
+| Retry-After | Optional on 429. Seconds or HTTP date; clamped to 1–3600 s, default `BREACHALERT_HIBP_DEFAULT_RETRY_AFTER_SECONDS` (60) when absent or unparseable |
+| Attribution | Data is CC BY 4.0. Show "Have I Been Pwned" with a visible link wherever breach data appears (`providers/disclosure.py: HIBP_ATTRIBUTION`) |
+| Test credentials | HIBP documents key `00000000000000000000000000000000` for `hibp-integration-tests.com` test addresses. Not used here, since no real network calls are made yet |
+
+### Privacy decisions
+- **Direct email lookup, opt-in only.** The full address is sent to HIBP. This is not anonymous. `LookupRequest.consent_to_share_email` defaults to `False`; without it the adapter returns `consent_required` and makes **no HTTP call**. Show `HIBP_EMAIL_SHARING_DISCLOSURE` at opt-in.
+- **k-anonymity is deliberately not used for email lookups** (owner decision), although HIBP offers it on Pro plans.
+- **Passwords use the Pwned Passwords range API (k-anonymity)**, `providers/pwned_passwords.py`. Only the first 5 hex chars of the SHA-1 leave the process. `Add-Padding: true` is sent and count-0 rows are discarded. Prefer `check_sha1()` so clients hash first and the backend never sees plaintext. Passwords are never stored or logged. Errors return `error`, never "not pwned".
+- **Secrets stay server-side.** The key comes only from `BREACHALERT_HIBP_API_KEY`. It never appears in logs, `repr()`, or `detail` text. Redirects are not followed, so the key never goes to another host. httpx/httpcore loggers are held at WARNING, because their INFO lines include the request URL (and so the email). A test covers this.
+
+### Mocked vs real
+- No API key exists yet, so every test uses `httpx.MockTransport` and no network.
+- `LookupResult.simulated` / `PasswordCheckResult.simulated` mark simulated data. `MockProvider` always sets it. `HibpProvider(simulated=True)` is for test transports, and the flag is set at construction, never guessed. Show `SIMULATED_DATA_NOTICE` whenever `simulated` is true.
+- To go live: set `BREACHALERT_PROVIDER_MODE=hibp`, `BREACHALERT_HIBP_API_KEY`, and a real `BREACHALERT_HIBP_USER_AGENT` with a contact address. No code change is needed. With `hibp` mode and no key, lookups return `unauthorized` instead of calling out.
+
+### Config (env, all optional except the key)
+`BREACHALERT_HIBP_API_KEY`, `BREACHALERT_HIBP_USER_AGENT`, `BREACHALERT_HIBP_BASE_URL`, `BREACHALERT_HIBP_TIMEOUT_SECONDS` (default 10), `BREACHALERT_HIBP_DEFAULT_RETRY_AFTER_SECONDS`, `BREACHALERT_PWNED_PASSWORDS_BASE_URL`.
+
+New outcome: `consent_required` (not a success, not retryable).

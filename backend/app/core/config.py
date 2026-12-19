@@ -28,6 +28,10 @@ class Settings(BaseSettings):
     provider_mode: str = "mock"  # mock | hibp
     hibp_api_key: str | None = None
     hibp_user_agent: str = "BreachAlert/1.0 (dev; contact: dev@example.test)"
+    hibp_base_url: str = "https://haveibeenpwned.com/api/v3"
+    hibp_timeout_seconds: float = Field(default=10.0, gt=0, le=60)
+    hibp_default_retry_after_seconds: int = Field(default=60, ge=1, le=3600)
+    pwned_passwords_base_url: str = "https://api.pwnedpasswords.com"
 
     @field_validator("provider_mode")
     @classmethod

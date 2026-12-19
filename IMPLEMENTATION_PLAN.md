@@ -4,7 +4,7 @@
 **Execution environment:** Antigravity IDE, local Windows development workstation  
 **Primary specification:** Supplied BreachAlert student resource pack  
 **Delivery approach:** Modular monolith, milestone-based, test-first where practical  
-**Status:** Milestone 5 complete — provider abstraction and mock provider implemented
+**Status:** Milestone 6 complete (mocked HTTP; no live key yet)
 
 ---
 
@@ -798,4 +798,14 @@ Stop at every milestone gate and wait for owner approval before proceeding to th
 **Security/privacy review:** No network calls; diagnostics never include emails/keys/bodies (tested); unverified watches never reach the provider (tested); no credential contents stored; 404 documented as not proof of never breached  
 **Open issues or decisions needed:** Git author identity not configured, so no commit exists yet; OQ-02 (HIBP direct vs k-anonymity) due in M6; mock API routes still use the M3 in-memory scan path (switch to `run_scan` alongside M7 queue work)  
 **Next milestone (not started):** Milestone 6 — HIBP live adapter
+
+### Milestone 6 — HIBP live adapter (2026-12-20)
+**Status:** complete, verified against mocked HTTP only (no HIBP key or subscription yet)  
+**Source requirements addressed:** OQ-02 resolved (direct email lookup, opt-in, disclosed; k-anonymity not used for email), HIBP 400/401/403/404/429/503 + Retry-After handling, server-only key/User-Agent, attribution text, Pwned Passwords k-anonymity  
+**Files inspected/changed:** Created `backend/app/providers/{hibp,pwned_passwords,disclosure}.py`, `backend/tests/providers/test_hibp.py`; changed `providers/{base,mock,__init__}.py`, `services/monitoring.py`, `core/{config,logging}.py`, `.env.example`, `docs/provider-integration.md`  
+**Implementation summary:** HIBP v3 docs re-read 2026-12-20 and recorded in `docs/provider-integration.md`. `HibpProvider` with injectable httpx client, bounded timeout, no redirects, defensive content-type/JSON parsing, Retry-After as seconds or date (clamped). New `consent_required` outcome and `consent_to_share_email` request flag (default off; no HTTP call without it). `simulated` flag on results separates mocked from real data. `PwnedPasswordsClient` sends only a 5-char SHA-1 prefix, uses padding, discards count-0 rows  
+**Tests run:** `python -m pytest -q` — 133 passed (32 new)  
+**Security/privacy review:** Found and fixed a leak: httpx INFO logs print the request URL, which contains the email; those loggers are now held at WARNING (tested). Key and email absent from repr, details and logs (tested). Passwords never stored or logged. No real network calls were made  
+**Open issues or decisions needed:** No live verification possible until a key exists (HIBP documents a test key for `hibp-integration-tests.com`); UI opt-in toggle, disclosure and attribution display belong to M9; consent needs to be stored per user (field/migration) when the API wires `run_scan`; HIBP RPM limits per plan are not published on the API page, so the M7 queue rate must come from the subscription status endpoint  
+**Next milestone (not started):** Milestone 7 — Redis cache, rate-limited queue and scheduler
 
