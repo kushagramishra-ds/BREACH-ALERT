@@ -821,7 +821,7 @@ Stop at every milestone gate and wait for owner approval before proceeding to th
 
 **Real-Redis verification (2026-12-20):**
 - Compose Redis healthy; password enforced (no-password connection rejected); AOF on, `noeviction`.
-- `python -m pytest -q`: 210 passed, 0 skipped. The 36 `[real]` variants all pass.
+- `python -m pytest -q`: 211 passed, 0 skipped. All 38 `[real]` variants pass (the 36 originally skipped plus 2 added during verification).
 - Queue survives `docker compose restart redis` and a hard `kill`: ready, delayed and in-flight jobs plus dedupe keys intact.
 - Worker process against real Redis and a real database: scheduler queued only verified Family watches, daily guard blocked a rerun, jobs processed, cache populated with no email in keys/values, manual rescans served from cache without using a rate-limit slot, heartbeat present.
 - Bugs found and fixed during verification: (1) the worker process crashed if the scheduler's DB query failed (now logged and survived, tested); (2) a test depended on the developer's `.env` (now isolated); (3) `localhost` added about 2 s per connection on Windows (docs and `.env.example` now use `127.0.0.1`).
