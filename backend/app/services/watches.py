@@ -31,6 +31,11 @@ from backend.app.db.models import (
 from backend.app.core.security import encrypt_email, decrypt_email, email_digest, hash_token, token_expiry
 
 
+def _as_utc(d: datetime) -> datetime:
+    """SQLite returns naive datetimes; treat them as UTC."""
+    return d if d.tzinfo else d.replace(tzinfo=UTC)
+
+
 class WatchService:
     def __init__(self, db: Session):
         self.db = db
@@ -87,7 +92,7 @@ class WatchService:
         for t in tokens:
             if t.used_at:
                 continue  # already used
-            if t.expires_at and t.expires_at < datetime.now(UTC):
+            if t.expires_at and _as_utc(t.expires_at) < datetime.now(UTC):
                 continue  # expired
             if secrets.compare_digest(t.token_hash, hash_token(token)):
                 t.used_at = datetime.now(UTC)

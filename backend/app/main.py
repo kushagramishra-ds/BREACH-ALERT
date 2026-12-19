@@ -26,20 +26,15 @@ from backend.app.core.config import get_settings, Settings
 from backend.app.core.errors import ApiProblem, problem_response
 from backend.app.core.logging import configure_logging
 from backend.app.api.routes import router as api_router
-from backend.app.api.mock_service import MockService
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
-    """On startup: seed mock service from fixtures so routes have data (dev only)."""
-    settings = get_settings()
-    if settings.app_env.lower() in {"development", "dev", "local"}:
-        from starter.core import load_fixture
+    """Dev convenience: create tables for a local SQLite database. Production uses Alembic."""
+    from backend.app.db.session import _resolve_database_url, create_all
 
-        app.state.mock_service.seed(
-            load_fixture("fixtures/watched_emails.json"),
-            load_fixture("fixtures/provider_responses.json"),
-        )
+    if _resolve_database_url().startswith("sqlite"):
+        create_all()
     yield
 
 
@@ -47,8 +42,6 @@ def create_app() -> FastAPI:
     settings = get_settings()
     configure_logging(settings.log_level)
 
-    svc = MockService()
-    # seed mock data into the service during lifespan
     app = FastAPI(
         title=settings.app_name,
         version="0.1",
@@ -62,7 +55,7 @@ def create_app() -> FastAPI:
         allow_origins=settings.cors_origin_list,
         allow_credentials=True,
         allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
-        allow_headers=["Authorization", "Content-Type", "Idempotency-Key", "Accept"],
+        allow_headers=["Authorization", "Content-Type", "Idempotency-Key", "Accept", "X-CSRF-Token"],
         max_age=3600,
     )
 
@@ -110,8 +103,5 @@ def create_app() -> FastAPI:
             loc = " → ".join(str(p) for p in err.get("loc", []))
             errors.append({"field": loc, "code": err.get("type", "validation-error"), "message": err.get("msg", "invalid")})
         return problem_response(request, ApiProblem(422, "Validation Error", "Request body failed validation", "validation-error", errors))
-
-    # Store the mock service on the app state for route access
-    app.state.mock_service = svc
 
     return app

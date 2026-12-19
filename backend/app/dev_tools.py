@@ -1,0 +1,68 @@
+"""Local development helpers.
+
+  python -m backend.app.dev_tools setup   # add missing keys + SQLite URL to .env (never overwrites)
+  python -m backend.app.dev_tools seed    # demo Family user, 2 verified watches, simulated exposures
+
+The demo data is simulated: it comes from fixtures/provider_responses.json via the mock provider.
+"""
+
+from __future__ import annotations
+
+import secrets
+import sys
+from pathlib import Path
+
+ENV = Path(".env")
+DEMO_EMAIL, DEMO_PASSWORD = "demo@example.test", "demo-password-123"
+
+
+def setup() -> None:
+    from cryptography.fernet import Fernet
+
+    existing = ENV.read_text(encoding="utf-8") if ENV.exists() else ""
+    have = {l.split("=", 1)[0] for l in existing.splitlines() if "=" in l and not l.startswith("#")}
+    add = {
+        "BREACHALERT_ENCRYPTION_KEY": Fernet.generate_key().decode(),
+        "BREACHALERT_HMAC_KEY": secrets.token_hex(32),
+        "BREACHALERT_DATABASE_URL": "sqlite:///./breachalert-dev.db",
+    }
+    lines = [f"{k}={v}" for k, v in add.items() if k not in have]
+    if lines:
+        ENV.write_text(existing.rstrip("\n") + ("\n" if existing else "") + "\n".join(lines) + "\n", encoding="utf-8")
+    print("added to .env:", ", ".join(l.split("=")[0] for l in lines) or "nothing (already set)")
+
+
+def seed() -> None:
+    from backend.app.core.env import load_env
+
+    load_env()
+    from datetime import datetime, timezone
+
+    from sqlalchemy import select
+
+    from backend.app.core.security import email_digest, encrypt_email
+    from backend.app.db.models import Plan, User, WatchedEmail, WatchStatus
+    from backend.app.db.session import create_all, get_session_factory
+    from backend.app.providers.base import LookupRequest
+    from backend.app.providers.mock import MockProvider
+    from backend.app.services.auth import register
+    from backend.app.services.scan_results import record_result
+
+    create_all()
+    with get_session_factory()() as db:
+        user = db.scalar(select(User).where(User.email_digest == email_digest(DEMO_EMAIL)))
+        if user is None:
+            user = register(db, DEMO_EMAIL, DEMO_PASSWORD, plan="family").user
+        now = datetime.now(timezone.utc)
+        provider = MockProvider.from_fixture()
+        for wid, email in (("a1", "alex@example.test"), ("a2", "sam@example.test")):  # ids match the fixture
+            if db.get(WatchedEmail, wid) is None:
+                db.add(WatchedEmail(id=wid, user_id=user.id, email_encrypted=encrypt_email(email),
+                                    email_digest=email_digest(email), verified_at=now, status=WatchStatus.ACTIVE))
+                db.commit()
+                record_result(db, wid, provider.lookup(LookupRequest(wid, email)), now)
+    print(f"demo user: {DEMO_EMAIL} / {DEMO_PASSWORD}  (simulated data; plan: family)")
+
+
+if __name__ == "__main__":
+    {"setup": setup, "seed": seed}.get(sys.argv[1] if len(sys.argv) > 1 else "", lambda: print(__doc__))()

@@ -20,6 +20,7 @@ class Settings(BaseSettings):
     debug: bool = False
     log_level: str = "INFO"
 
+    frontend_url: str = "http://localhost:3000"
     cors_origins: str = "http://localhost:5173,http://localhost:3000"
 
     database_url: str | None = None

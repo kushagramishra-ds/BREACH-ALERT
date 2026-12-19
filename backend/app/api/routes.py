@@ -1,419 +1,390 @@
-"""API router aggregation and versioned handlers for Milestone 3 scaffolding.
+"""Versioned /api/v1 routes backed by the database (replaces the M3 mock service).
 
-All routes are /api/v1-scoped. This is a scaffold: auth is replaced by a
-fixed local-dev user; persistence is in-memory via MockService.
-
-Implemented handlers:
-- GET /health, /ready (public)
-- GET /api/v1/health (compatibility)
-- GET /api/v1/account, /api/v1/auth/me, /api/v1/plan, POST /api/v1/plan/switch (local-dev only)
-- GET /api/v1/watches, POST /api/v1/watches, DELETE /api/v1/watches/{watch_id}
-- POST /api/v1/watches/{watch_id}/scan, GET /api/v1/watches/{watch_id}/scans, GET /api/v1/scans/{scan_id}
-- GET /api/v1/exposures, GET /api/v1/watches/{watch_id}/exposures, GET /api/v1/exposures/{exposure_id}
-- GET /api/v1/notifications, GET /api/v1/notifications/{notification_id}
-- POST /api/v1/watches/{watch_id}/verify, GET /api/v1/watches/{watch_id}/verification-status
-
-Unimplemented in M3 (return 501 or stubbed logic): real auth/login, email
-verification tokens, HIBP live, Redis queue, Celery worker, Stripe. Those
-arrive in M4-M10. This scaffold makes the HTTP contract exercisable now.
+Every resource query is scoped to the authenticated user; other users' ids return 404.
+Mutating requests need the session cookie plus a matching X-CSRF-Token header.
 """
 
 from __future__ import annotations
 
+import re
+from collections import Counter
 from datetime import UTC, datetime
 from typing import Any
-from uuid import uuid4
 
-from fastapi import APIRouter, Depends, Path, Query, Request
+from fastapi import APIRouter, Depends, Path, Query, Request, Response
 from fastapi.responses import JSONResponse
+from sqlalchemy import func, select
+from sqlalchemy.orm import Session
 
-# Correct imports (absolute; tests ensure sys.path covers root)
-from backend.app.core.config import get_settings, Settings
+from backend.app.api.deps import clear_session_cookies, current_user, get_db, set_session_cookies
+from backend.app.core.config import get_settings
 from backend.app.core.errors import ApiProblem, forbidden, not_found, service_unavailable
-from backend.app.schemas.auth import RegisterResponse, UserResponse
+from backend.app.core.security import decrypt_email, email_digest
+from backend.app.db.models import (
+    Breach, Exposure, Notification, NotificationStatus, Plan, Scan, ScanStatus, User, WatchedEmail, WatchStatus,
+)
+from backend.app.notifications.base import Message
+from backend.app.notifications.templates import ATTRIBUTION
+from backend.app.providers.disclosure import HIBP_ATTRIBUTION, HIBP_EMAIL_SHARING_DISCLOSURE
+from backend.app.schemas.app import (
+    Attribution, ClassCount, ConsentResponse, ConsentUpdate, DashboardSummary, MonthCount, ResendResponse,
+)
+from backend.app.schemas.auth import LoginRequest, RegisterRequest, RegisterResponse, UserResponse
 from backend.app.schemas.exposures import ExposureListResponse, ExposureResponse
 from backend.app.schemas.notifications import NotificationListResponse, NotificationResponse
-from backend.app.services.recommendations import recommend_text
-from backend.app.schemas.plan import PlanResponse, entitlements_for
+from backend.app.schemas.plan import AccountResponse, PlanResponse, PlanSwitchRequest, entitlements_for
 from backend.app.schemas.watches import (
-    ScanListResponse,
-    ScanResponse,
-    WatchCreate,
-    WatchListResponse,
-    WatchResponse,
-    mask_email,
-    watch_to_response,
+    ScanListResponse, ScanResponse, ScanTriggerResponse, VerifyRequest, VerifyResponse, WatchCreate,
+    WatchListResponse, WatchResponse, mask_email,
 )
-from starter.core import process_scan, Exposure
+from backend.app.services.auth import login as svc_login, register as svc_register
+from backend.app.services.deletion import delete_account as svc_delete_account
+from backend.app.services.recommendations import recommend_text
+from backend.app.services.watches import VerificationService, WatchService
 
 router = APIRouter()
-
-# Fixed dev user (M3 only — no real auth). Real auth lands in Milestone 4.
-DEV_USER_ID = "u_dev"
-DEV_EMAIL = "dev@example.test"
+_EMAIL = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 
 
-def _mock_service(request):
-    service = getattr(request.app.state, "mock_service", None)
-    if service is None:
-        raise service_unavailable("Mock service not initialized")
-    return service
+def _aware(d: datetime | None) -> datetime | None:
+    return d if d is None or d.tzinfo else d.replace(tzinfo=UTC)
 
 
-# ---------------------------------------------------------------- health
-@router.get("/health", include_in_schema=True, tags=["health"])
-async def api_health() -> JSONResponse:
-    settings = get_settings()
-    return JSONResponse({"status": "ok", "env": settings.app_env})
+def _plan(u: User) -> str:
+    return getattr(u.plan, "value", u.plan)
 
 
-# ---------------------------------------------------------------- account/plan/me
-@router.get("/account", tags=["account"])
-async def get_account(request: Request) -> JSONResponse:
-    svc = _mock_service(request)
-    plan = svc.plan
-    ent = entitlements_for(plan)
-    payload = {
-        "id": DEV_USER_ID,
-        "email": DEV_EMAIL,
-        "plan": plan,
-        "plan_entitlements": {"max_watches": ent.max_watches, "auto_scan": ent.auto_scan, "sms_enabled": ent.sms_enabled},
-        "watch_count": len(svc.watches),
-        "created_at": svc.created_at.isoformat(),
-    }
-    return JSONResponse(payload)
+def _user_dto(u: User) -> UserResponse:
+    return UserResponse(id=u.id, email=decrypt_email(u.email_encrypted), plan=_plan(u), created_at=_aware(u.created_at))
 
 
-@router.get("/auth/me", tags=["auth"])
-async def get_me(request: Request) -> JSONResponse:
-    svc = _mock_service(request)
-    return JSONResponse(
-        {"id": DEV_USER_ID, "email": DEV_EMAIL, "plan": svc.plan, "created_at": svc.created_at.isoformat()}
+def _owned_watch(db: Session, user: User, watch_id: str) -> WatchedEmail:
+    w = db.scalar(select(WatchedEmail).where(WatchedEmail.id == watch_id, WatchedEmail.user_id == user.id))
+    if w is None:
+        raise not_found("Watch not found")
+    return w
+
+
+def _watch_dto(w: WatchedEmail, has_scans: bool, mask: bool) -> WatchResponse:
+    email = decrypt_email(w.email_encrypted)
+    status = w.scan_status.value if (has_scans or w.last_scan_at) else "never"
+    return WatchResponse(
+        id=w.id, email=mask_email(email) if mask else email, verified=w.verified_at is not None,
+        verified_at=_aware(w.verified_at), created_at=_aware(w.created_at), last_scan_at=_aware(w.last_scan_at),
+        scan_status=status,
     )
+
+
+def _scanned_ids(db: Session, ids: list[str]) -> set[str]:
+    return set(db.scalars(select(Scan.watch_id).where(Scan.watch_id.in_(ids)).distinct())) if ids else set()
+
+
+def _date(d: datetime | None):
+    return d.date() if d else None
+
+
+def _exposure_dto(db: Session, e: Exposure, watch: WatchedEmail, breach: Breach, mask: bool) -> ExposureResponse:
+    email = decrypt_email(watch.email_encrypted)
+    classes = list(breach.data_classes or [])
+    return ExposureResponse(
+        id=e.id, watch_id=watch.id, watch_email=mask_email(email) if mask else email, breach_name=e.breach_name,
+        breach_date=_date(breach.breach_date), added_date=_date(breach.added_date), data_classes=classes,
+        first_seen_at=_aware(e.first_seen_at), last_scan_at=_aware(watch.last_scan_at or e.last_seen_at),
+        recommendations=recommend_text(classes), provider=breach.provider, provider_url=breach.provider_url,
+        simulated=breach.provider == "mock",
+    )
+
+
+def _exposure_rows(db: Session, user: User, watch_id: str | None = None):
+    q = (select(Exposure, WatchedEmail, Breach)
+         .join(WatchedEmail, WatchedEmail.id == Exposure.watch_id)
+         .join(Breach, Breach.id == Exposure.breach_id)
+         .where(WatchedEmail.user_id == user.id).order_by(Exposure.first_seen_at.desc()))
+    if watch_id:
+        q = q.where(Exposure.watch_id == watch_id)
+    return db.execute(q).all()
+
+
+# ------------------------------------------------------------------ health
+@router.get("/health", tags=["health"])
+def api_health() -> JSONResponse:
+    return JSONResponse({"status": "ok"})
+
+
+# ------------------------------------------------------------------ auth
+@router.post("/auth/register", status_code=201, response_model=RegisterResponse, tags=["auth"])
+def register(payload: RegisterRequest, response: Response, db: Session = Depends(get_db)) -> RegisterResponse:
+    email = payload.email.strip()
+    if not _EMAIL.match(email):
+        raise ApiProblem(422, "Validation Error", "Invalid email format", "validation-error")
+    res = svc_register(db, email, payload.password)
+    if not res.success:
+        if res.error == "email_already_registered":
+            raise ApiProblem(409, "Conflict", "Could not create the account with those details", "conflict")
+        raise ApiProblem(422, "Validation Error", "Invalid registration details", "validation-error")
+    set_session_cookies(response, res.user.id)
+    return RegisterResponse(user=_user_dto(res.user))
+
+
+@router.post("/auth/login", response_model=RegisterResponse, tags=["auth"])
+def login(payload: LoginRequest, response: Response, db: Session = Depends(get_db)) -> RegisterResponse:
+    res = svc_login(db, payload.email.strip(), payload.password)
+    if not res.success:  # same message for unknown user and wrong password
+        raise ApiProblem(401, "Authentication Failed", "Invalid email or password", "credentials-invalid")
+    set_session_cookies(response, res.user.id)
+    return RegisterResponse(user=_user_dto(res.user))
+
+
+@router.post("/auth/logout", status_code=204, tags=["auth"])
+def logout(user: User = Depends(current_user)) -> Response:
+    resp = Response(status_code=204)
+    clear_session_cookies(resp)
+    return resp
+
+
+@router.get("/auth/me", response_model=UserResponse, tags=["auth"])
+def me(user: User = Depends(current_user)) -> UserResponse:
+    return _user_dto(user)
+
+
+# ------------------------------------------------------------------ account / plan / consent
+@router.get("/account", response_model=AccountResponse, tags=["account"])
+def get_account(user: User = Depends(current_user), db: Session = Depends(get_db)) -> AccountResponse:
+    count = db.scalar(select(func.count()).select_from(WatchedEmail).where(WatchedEmail.user_id == user.id))
+    return AccountResponse(id=user.id, email=decrypt_email(user.email_encrypted), plan=_plan(user),
+                           plan_entitlements=entitlements_for(_plan(user)), watch_count=count,
+                           created_at=_aware(user.created_at))
+
+
+@router.delete("/account", status_code=204, tags=["account"])
+def delete_account(user: User = Depends(current_user), db: Session = Depends(get_db)) -> Response:
+    svc_delete_account(db, user.id)
+    resp = Response(status_code=204)
+    clear_session_cookies(resp)
+    return resp
 
 
 @router.get("/plan", response_model=PlanResponse, tags=["plan"])
-async def get_plan(request: Request) -> PlanResponse:
-    svc = _mock_service(request)
-    return PlanResponse(plan=svc.plan, plan_entitlements=entitlements_for(svc.plan))  # type: ignore[arg-type]
+def get_plan(user: User = Depends(current_user)) -> PlanResponse:
+    return PlanResponse(plan=_plan(user), plan_entitlements=entitlements_for(_plan(user)))
 
 
-@router.post("/plan/switch", tags=["plan"])
-async def switch_plan(payload: dict[str, Any], request: Request) -> JSONResponse:
-    """Local-dev only: never enable in production."""
-    settings = get_settings()
-    if settings.is_production:
-        return JSONResponse(
-            {"detail": "Plan switching disabled in production", "error_type": "plan-switch-disabled"},
-            status_code=403,
-        )
-    svc = _mock_service(request)
-    plan = payload.get("plan")
-    if plan not in ("free", "family"):
-        raise ApiProblem(422, "Validation Error", "plan must be 'free' or 'family'", "validation-error")
-    svc.plan = plan
-    return JSONResponse({"plan": plan, "plan_entitlements": entitlements_for(plan).model_dump()})
+@router.post("/plan/switch", response_model=PlanResponse, tags=["plan"])
+def switch_plan(payload: PlanSwitchRequest, user: User = Depends(current_user), db: Session = Depends(get_db)) -> PlanResponse:
+    """Local-dev only: real billing arrives with Milestone 10."""
+    if get_settings().is_production:
+        raise forbidden("Plan switching is disabled in production")
+    user.plan = Plan(payload.plan)
+    db.commit()
+    return PlanResponse(plan=payload.plan, plan_entitlements=entitlements_for(payload.plan))
 
 
-# ---------------------------------------------------------------- auth (stub)
-@router.post("/auth/register", tags=["auth"])
-async def register_stub() -> JSONResponse:
-    return JSONResponse(
-        {"detail": "Auth is not implemented in Milestone 3; see Milestone 4.", "error_type": "not-implemented"},
-        status_code=501,
+def _consent_dto(user: User) -> ConsentResponse:
+    return ConsentResponse(
+        hibp_email_sharing=user.hibp_consent_at is not None, consented_at=_aware(user.hibp_consent_at),
+        provider_mode=get_settings().provider_mode, disclosure=HIBP_EMAIL_SHARING_DISCLOSURE,
+        attribution=Attribution(**HIBP_ATTRIBUTION),
     )
 
 
-@router.post("/auth/login", tags=["auth"])
-async def login_stub() -> JSONResponse:
-    return JSONResponse(
-        {"detail": "Auth is not implemented in Milestone 3; see Milestone 4.", "error_type": "not-implemented"},
-        status_code=501,
-    )
+@router.get("/account/consent", response_model=ConsentResponse, tags=["account"])
+def get_consent(user: User = Depends(current_user)) -> ConsentResponse:
+    return _consent_dto(user)
 
 
-@router.post("/auth/logout", tags=["auth"])
-async def logout_stub() -> JSONResponse:
-    return JSONResponse(
-        {"detail": "Auth is not implemented in Milestone 3; see Milestone 4.", "error_type": "not-implemented"},
-        status_code=501,
-    )
+@router.put("/account/consent", response_model=ConsentResponse, tags=["account"])
+def put_consent(payload: ConsentUpdate, user: User = Depends(current_user), db: Session = Depends(get_db)) -> ConsentResponse:
+    if payload.hibp_email_sharing:
+        if not payload.acknowledged_disclosure:
+            raise ApiProblem(422, "Validation Error", "You must acknowledge the disclosure to opt in", "disclosure-not-acknowledged")
+        user.hibp_consent_at = user.hibp_consent_at or datetime.now(UTC)
+    else:
+        user.hibp_consent_at = None
+    db.commit()
+    return _consent_dto(user)
 
 
-# ---------------------------------------------------------------- watches
+# ------------------------------------------------------------------ watches
 @router.get("/watches", response_model=WatchListResponse, tags=["watches"])
-async def list_watches(request: Request) -> WatchListResponse:
-    svc = _mock_service(request)
-    items = []
-    for watch in svc.watches:
-        created_at = svc.watch_created_at.get(watch.id, svc.created_at)
-        items.append(watch_to_response(watch, created_at=created_at, mask=True))
-    return WatchListResponse(items=items)
+def list_watches(user: User = Depends(current_user), db: Session = Depends(get_db)) -> WatchListResponse:
+    ws = WatchService(db).list_watches(user.id)
+    scanned = _scanned_ids(db, [w.id for w in ws])
+    return WatchListResponse(items=[_watch_dto(w, w.id in scanned, mask=True) for w in ws])
 
 
-@router.post("/watches", status_code=201, tags=["watches"])
-async def create_watch(payload: WatchCreate, request: Request) -> JSONResponse:
-    svc = _mock_service(request)
+@router.post("/watches", status_code=201, response_model=WatchResponse, tags=["watches"])
+def create_watch(payload: WatchCreate, user: User = Depends(current_user), db: Session = Depends(get_db)) -> WatchResponse:
     email = payload.email.strip()
-    if "@" not in email:
+    if not _EMAIL.match(email):
         raise ApiProblem(422, "Validation Error", "Invalid email format", "validation-error")
-    for existing in svc.watches:
-        if existing.email.lower() == email.lower():
-            return JSONResponse(
-                {"detail": "Watch already exists", "error_type": "conflict"},
-                status_code=409,
-            )
-    ent = entitlements_for(svc.plan)
-    if len(svc.watches) >= ent.max_watches:
-        return JSONResponse(
-            {"detail": f"Plan limit exceeded: max {ent.max_watches} watch(es)", "error_type": "plan-limit-exceeded"},
-            status_code=403,
-        )
-    watch_id = f"wat_{uuid4().hex[:12]}"
-    now = datetime.now(UTC)
-    svc.watch_created_at[watch_id] = now
-    # verified=False until real verification in M4
-    from backend.app.api.mock_service import MockService  # local to avoid heavy import churn
-    from starter.core import Watch
-
-    watch = Watch(id=watch_id, user_id=DEV_USER_ID, email=email, verified_at=None, verified=False)
-    svc.watches.append(watch)
-    response = watch_to_response(watch, created_at=now, mask=False)
-    return JSONResponse(response.model_dump(mode="json"), status_code=201)
+    if db.scalar(select(WatchedEmail.id).where(WatchedEmail.user_id == user.id,
+                                               WatchedEmail.email_digest == email_digest(email.lower()))):
+        raise ApiProblem(409, "Conflict", "This address is already being watched", "conflict")
+    count = db.scalar(select(func.count()).select_from(WatchedEmail).where(WatchedEmail.user_id == user.id))
+    limit = entitlements_for(_plan(user)).max_watches
+    if count >= limit:
+        raise ApiProblem(403, "Plan Limit", f"Your plan allows {limit} watched address(es)", "plan-limit-exceeded")
+    watch_id, ok = WatchService(db).create_watch(email, user.id)
+    if not ok:
+        raise ApiProblem(422, "Validation Error", "Could not create the watch", "validation-error")
+    return _watch_dto(db.get(WatchedEmail, watch_id), False, mask=False)
 
 
 @router.get("/watches/{watch_id}", response_model=WatchResponse, tags=["watches"])
-async def get_watch(watch_id: str = Path(...), request: Request = None) -> WatchResponse:  # type: ignore[assignment]
-    svc = _mock_service(request)
-    for watch in svc.watches:
-        if watch.id == watch_id:
-            created_at = svc.watch_created_at.get(watch.id, svc.created_at)
-            # ownership: mock seeds belong to DEV_USER_ID; cross-user denial is enforced in M4.
-            return watch_to_response(watch, created_at=created_at, mask=False)
-    raise not_found("Watch not found")
+def get_watch(watch_id: str = Path(...), user: User = Depends(current_user), db: Session = Depends(get_db)) -> WatchResponse:
+    w = _owned_watch(db, user, watch_id)
+    return _watch_dto(w, w.id in _scanned_ids(db, [w.id]), mask=False)
 
 
-@router.delete("/watches/{watch_id}", tags=["watches"])
-async def delete_watch(watch_id: str = Path(...), request: Request = None) -> JSONResponse:  # type: ignore[assignment]
-    svc = _mock_service(request)
-    for idx, watch in enumerate(svc.watches):
-        if watch.id == watch_id:
-            # Deletion clears watch + related in-memory exposures/scans (cache/notifications land in M4/M7/M8).
-            del svc.watches[idx]
-            svc.watch_created_at.pop(watch_id, None)
-            svc.scans = [s for s in svc.scans if s.get("watch_id") != watch_id]
-            svc.exposures = [e for e in svc.exposures if e.get("watch_id") != watch_id]
-            return JSONResponse({"deleted": True})
-    raise not_found("Watch not found")
+@router.delete("/watches/{watch_id}", status_code=204, tags=["watches"])
+def delete_watch(watch_id: str = Path(...), user: User = Depends(current_user), db: Session = Depends(get_db)) -> Response:
+    _owned_watch(db, user, watch_id)
+    WatchService(db).delete_watch(watch_id, user.id)
+    return Response(status_code=204)
 
 
-@router.get("/watches/{watch_id}/verification-status", tags=["watches"])
-async def verification_status(watch_id: str = Path(...), request: Request = None) -> JSONResponse:  # type: ignore[assignment]
-    svc = _mock_service(request)
-    for watch in svc.watches:
-        if watch.id == watch_id:
-            return JSONResponse({"verified": bool(watch.verified), "verified_at": watch.verified_at})
-    raise not_found("Watch not found")
+def _senders(request: Request):
+    if getattr(request.app.state, "senders", None) is None:
+        from backend.app.notifications.senders import build_senders
+
+        request.app.state.senders = build_senders(get_settings())
+    return request.app.state.senders
 
 
-@router.post("/watches/{watch_id}/verify", tags=["watches"])
-async def verify_watch_stub(watch_id: str = Path(...), request: Request = None) -> JSONResponse:  # type: ignore[assignment]
-    return JSONResponse(
-        {"detail": "Email verification tokens are not implemented in Milestone 3; see Milestone 4.", "error_type": "not-implemented"},
-        status_code=501,
-    )
+@router.post("/watches/{watch_id}/resend-verification", response_model=ResendResponse, tags=["watches"])
+def resend_verification(request: Request, watch_id: str = Path(...), user: User = Depends(current_user),
+                        db: Session = Depends(get_db)) -> ResendResponse:
+    w = _owned_watch(db, user, watch_id)
+    if w.verified_at is not None:
+        raise ApiProblem(409, "Conflict", "This address is already verified", "already-verified")
+    token = VerificationService(db).create_token(w.id, user.id)
+    if token is None:
+        raise ApiProblem(429, "Too Many Requests", "Please wait before requesting another verification email", "rate-limited")
+    s = get_settings()
+    link = f"{s.frontend_url.rstrip('/')}/verify?watch={w.id}&token={token}"
+    body = f"Confirm that you own this address and want BreachAlert to monitor it:\n{link}\n\nIf you did not request this, ignore this message."
+    result = _senders(request)["email"].send(Message("email", decrypt_email(w.email_encrypted), body,
+                                                     f"verify:{w.id}:{token[:8]}", "Confirm your BreachAlert watch"))
+    if not result.ok:
+        raise service_unavailable("Could not send the verification email")
+    dev = token if (not s.is_production and s.email_provider == "mock") else None
+    return ResendResponse(sent=True, dev_verification_token=dev)
 
 
-@router.post("/watches/{watch_id}/resend-verification", tags=["watches"])
-async def resend_verification_stub(watch_id: str = Path(...), request: Request = None) -> JSONResponse:  # type: ignore[assignment]
-    return JSONResponse(
-        {"detail": "Email verification tokens are not implemented in Milestone 3; see Milestone 4.", "error_type": "not-implemented"},
-        status_code=501,
-    )
+@router.post("/watches/{watch_id}/verify", response_model=VerifyResponse, tags=["watches"])
+def verify_watch(payload: VerifyRequest, watch_id: str = Path(...), user: User = Depends(current_user),
+                 db: Session = Depends(get_db)) -> VerifyResponse:
+    w = _owned_watch(db, user, watch_id)
+    if not WatchService(db).verify_watch(w.id, payload.token):
+        raise ApiProblem(400, "Bad Request", "Invalid or expired verification token", "invalid-token")
+    db.refresh(w)
+    return VerifyResponse(verified=True, verified_at=_aware(w.verified_at))
 
 
-# ---------------------------------------------------------------- scans
-@router.post("/watches/{watch_id}/scan", status_code=202, tags=["scans"])
-async def trigger_scan(watch_id: str = Path(...), request: Request = None) -> JSONResponse:  # type: ignore[assignment]
-    svc = _mock_service(request)
-    watch = next((w for w in svc.watches if w.id == watch_id), None)
-    if watch is None:
-        raise not_found("Watch not found")
+# ------------------------------------------------------------------ scans
+def _queue(request: Request):
+    from backend.app.jobs.job_queue import JobQueue
+    from backend.app.jobs.redis_client import RedisNotConfigured, get_redis
 
-    provider_result = next((r for r in svc.provider_responses if r.category != "rate_limited"), None)
-    if provider_result is None:
-        provider_result = svc.provider_responses[0] if svc.provider_responses else None
-    if provider_result is None:
-        raise service_unavailable("No provider responses seeded")
+    s = get_settings()
+    try:
+        if getattr(request.app.state, "redis", None) is None:
+            request.app.state.redis = get_redis(s.redis_url)
+    except RedisNotConfigured:
+        raise service_unavailable("Scan queue is not configured (set BREACHALERT_REDIS_URL)")
+    return JobQueue(request.app.state.redis, s.queue_lease_seconds)
 
-    result = process_scan(
-        watch=watch,
-        provider_result=provider_result,
-        known_exposures=[
-            Exposure(watch_id=e["watch_id"], breach_name=e["breach_name"], first_seen_at=e["first_seen_at"])
-            for e in svc.exposures
-            if e["watch_id"] == watch_id
-        ],
-    )
 
-    scan_id = f"scn_{uuid4().hex[:12]}"
-    queued_at = datetime.now(UTC)
-    status_map = {
-        "scanned": "completed",
-        "no_match": "completed",
-        "rate_limited": "failed",
-        "service_unavailable": "failed",
-        "error": "failed",
-        "skipped_unverified": "failed",
-    }
-    scan_status = status_map.get(result.status, "failed")
+@router.post("/watches/{watch_id}/scan", status_code=202, response_model=ScanTriggerResponse, tags=["scans"])
+def trigger_scan(request: Request, watch_id: str = Path(...), user: User = Depends(current_user),
+                 db: Session = Depends(get_db)) -> ScanTriggerResponse:
+    w = _owned_watch(db, user, watch_id)
+    if w.verified_at is None:
+        raise ApiProblem(409, "Conflict", "Verify this address before scanning it", "verification-required")
+    if get_settings().provider_mode == "hibp" and user.hibp_consent_at is None:
+        raise ApiProblem(409, "Conflict", "Opt in to sharing your email with Have I Been Pwned first", "consent-required")
+    import redis as _redis
 
-    new_count = len(result.new_exposures)
-    scan_record = {
-        "id": scan_id,
-        "watch_id": watch_id,
-        "requested_at": queued_at.isoformat(),
-        "completed_at": result.processing_time,
-        "status": scan_status,
-        "provider": "mock",
-        "attempts": 1,
-        "new_exposures": new_count,
-        "error": None if scan_status == "completed" else f"scan status: {result.status}",
-        "detail_status": result.status,
-        "retry_after_seconds": result.retry_after_seconds,
-    }
-    svc.scans.append(scan_record)
-
-    breach_by_name = {b.name: b for b in result.breaches}
-    for exp in result.new_exposures:
-        classes = list(breach_by_name[exp.breach_name].data_classes) if exp.breach_name in breach_by_name else []
-        svc.exposures.append(
-            {
-                "id": f"exp_{uuid4().hex[:12]}",
-                "watch_id": exp.watch_id,
-                "watch_email": watch.email,
-                "breach_name": exp.breach_name,
-                "breach_date": None,
-                "added_date": None,
-                "data_classes": classes,
-                "first_seen_at": exp.first_seen_at,
-                "last_scan_at": result.processing_time or queued_at.isoformat(),
-                "recommendations": recommend_text(classes),
-                "provider": "mock",
-                "provider_url": None,
-            }
-        )
-
-    if result.status == "skipped_unverified":
-        return JSONResponse(
-            {
-                "detail": "Watch is not verified; scan not accepted",
-                "error_type": "verification-required",
-                "scan_status": scan_status,
-            },
-            status_code=409,
-        )
-    if result.status == "rate_limited":
-        return JSONResponse(
-            {
-                "detail": "Rate limited by provider; honor retry delay",
-                "error_type": "rate-limited",
-                "retry_after_seconds": result.retry_after_seconds,
-                "scan_status": scan_status,
-            },
-            status_code=429,
-            headers={"Retry-After": str(result.retry_after_seconds or 60)},
-        )
-    if result.status in {"service_unavailable", "error"}:
-        return JSONResponse(
-            {"detail": f"Provider error: {result.status}", "error_type": "service-unavailable", "scan_status": scan_status},
-            status_code=503,
-        )
-
-    return JSONResponse(
-        {"scan_id": scan_id, "status": scan_status, "queued_at": queued_at.isoformat(), "new_exposures": new_count}
-    )
+    try:
+        job = _queue(request).enqueue(w.id, kind="manual")
+    except _redis.RedisError:
+        raise service_unavailable("Scan queue is unavailable")
+    if job is None:
+        raise ApiProblem(409, "Conflict", "A scan for this address is already queued", "scan-already-queued")
+    w.scan_status = ScanStatus.QUEUED
+    db.commit()
+    return ScanTriggerResponse(scan_id=job.id, status="queued", queued_at=datetime.now(UTC))
 
 
 @router.get("/watches/{watch_id}/scans", response_model=ScanListResponse, tags=["scans"])
-async def list_scans(watch_id: str = Path(...), request: Request = None) -> ScanListResponse:  # type: ignore[assignment]
-    svc = _mock_service(request)
-    items = [ScanResponse(**svc_to_scan(s)) for s in svc.scans if s["watch_id"] == watch_id]
+def list_scans(watch_id: str = Path(...), user: User = Depends(current_user), db: Session = Depends(get_db)) -> ScanListResponse:
+    _owned_watch(db, user, watch_id)
+    rows = db.scalars(select(Scan).where(Scan.watch_id == watch_id).order_by(Scan.requested_at.desc()).limit(50))
+    items = []
+    for s in rows:
+        new = db.scalar(select(func.count()).select_from(Exposure)
+                        .where(Exposure.watch_id == watch_id, Exposure.first_seen_at == s.completed_at)) if s.completed_at else 0
+        items.append(ScanResponse(id=str(s.id), watch_id=s.watch_id, requested_at=_aware(s.requested_at),
+                                  completed_at=_aware(s.completed_at), status=s.status.value, provider=s.provider,
+                                  attempts=s.attempts, new_exposures=new, error=s.error))
     return ScanListResponse(items=items)
 
 
-def svc_to_scan(record: dict[str, Any]) -> dict[str, Any]:
-    return {
-        "id": record["id"],
-        "watch_id": record["watch_id"],
-        "requested_at": record["requested_at"],
-        "completed_at": record.get("completed_at"),
-        "status": record["status"],
-        "provider": record.get("provider", "mock"),
-        "attempts": record.get("attempts", 0),
-        "new_exposures": record.get("new_exposures", 0),
-        "error": record.get("error"),
-    }
-
-
-@router.get("/scans/{scan_id}", response_model=ScanResponse, tags=["scans"])
-async def get_scan(scan_id: str = Path(...), request: Request = None) -> ScanResponse:  # type: ignore[assignment]
-    svc = _mock_service(request)
-    rec = next((s for s in svc.scans if s["id"] == scan_id), None)
-    if rec is None:
-        raise not_found("Scan not found")
-    return ScanResponse(**svc_to_scan(rec))
-
-
-# ---------------------------------------------------------------- exposures
+# ------------------------------------------------------------------ exposures / notifications / dashboard
 @router.get("/exposures", response_model=ExposureListResponse, tags=["exposures"])
-async def list_exposures(request: Request) -> ExposureListResponse:
-    svc = _mock_service(request)
-    return ExposureListResponse(items=[ExposureResponse(**e) for e in svc.exposures])
-
-
-@router.get("/watches/{watch_id}/exposures", response_model=ExposureListResponse, tags=["exposures"])
-async def list_watch_exposures(watch_id: str = Path(...), request: Request = None) -> ExposureListResponse:  # type: ignore[assignment]
-    svc = _mock_service(request)
-    if not any(w.id == watch_id for w in svc.watches):
-        raise not_found("Watch not found")
-    items = [ExposureResponse(**e) for e in svc.exposures if e["watch_id"] == watch_id]
-    return ExposureListResponse(items=items)
+def list_exposures(watch_id: str | None = Query(None), user: User = Depends(current_user),
+                   db: Session = Depends(get_db)) -> ExposureListResponse:
+    return ExposureListResponse(items=[_exposure_dto(db, e, w, b, mask=True) for e, w, b in _exposure_rows(db, user, watch_id)])
 
 
 @router.get("/exposures/{exposure_id}", response_model=ExposureResponse, tags=["exposures"])
-async def get_exposure(exposure_id: str = Path(...), request: Request = None) -> ExposureResponse:  # type: ignore[assignment]
-    svc = _mock_service(request)
-    rec = next((e for e in svc.exposures if e["id"] == exposure_id), None)
-    if rec is None:
-        raise not_found("Exposure not found")
-    return ExposureResponse(**rec)
+def get_exposure(exposure_id: str = Path(...), user: User = Depends(current_user), db: Session = Depends(get_db)) -> ExposureResponse:
+    for e, w, b in _exposure_rows(db, user):
+        if e.id == exposure_id:
+            return _exposure_dto(db, e, w, b, mask=False)
+    raise not_found("Exposure not found")
 
 
-# ---------------------------------------------------------------- notifications
+def _notification_dto(n: Notification) -> NotificationResponse:
+    return NotificationResponse(id=n.id, watch_id=n.watch_id, breach_name=n.breach_name, channel=n.channel.value,
+                                status=n.status.value, created_at=_aware(n.created_at),
+                                delivered_at=_aware(n.delivered_at), attempts=n.attempts)
+
+
+def _owned_notifications(user: User):
+    return (select(Notification).join(WatchedEmail, WatchedEmail.id == Notification.watch_id)
+            .where(WatchedEmail.user_id == user.id))
+
+
 @router.get("/notifications", response_model=NotificationListResponse, tags=["notifications"])
-async def list_notifications(request: Request) -> NotificationListResponse:
-    svc = _mock_service(request)
-    # Outbox notifications are created by the worker in Milestone 8.
-    items: list[NotificationResponse] = []
-    for notif in getattr(svc, "notifications", []):
-        items.append(NotificationResponse(**notif))
-    return NotificationListResponse(items=items)
+def list_notifications(user: User = Depends(current_user), db: Session = Depends(get_db)) -> NotificationListResponse:
+    rows = db.scalars(_owned_notifications(user).order_by(Notification.created_at.desc()).limit(100))
+    return NotificationListResponse(items=[_notification_dto(n) for n in rows])
 
 
 @router.get("/notifications/{notification_id}", response_model=NotificationResponse, tags=["notifications"])
-async def get_notification(notification_id: str = Path(...), request: Request = None) -> NotificationResponse:  # type: ignore[assignment]
-    svc = _mock_service(request)
-    for notif in getattr(svc, "notifications", []):
-        if notif["id"] == notification_id:
-            return NotificationResponse(**notif)
-    raise not_found("Notification not found")
+def get_notification(notification_id: str = Path(...), user: User = Depends(current_user),
+                     db: Session = Depends(get_db)) -> NotificationResponse:
+    n = db.scalar(_owned_notifications(user).where(Notification.id == notification_id))
+    if n is None:
+        raise not_found("Notification not found")
+    return _notification_dto(n)
 
 
-# ---------------------------------------------------------------- account deletion (stub)
-@router.delete("/account", tags=["account"])
-async def delete_account_stub() -> JSONResponse:
-    return JSONResponse(
-        {"detail": "Account deletion is not implemented in Milestone 3; see Milestone 4.", "error_type": "not-implemented"},
-        status_code=501,
+@router.get("/dashboard/summary", response_model=DashboardSummary, tags=["dashboard"])
+def dashboard_summary(user: User = Depends(current_user), db: Session = Depends(get_db)) -> DashboardSummary:
+    ws = WatchService(db).list_watches(user.id)
+    rows = _exposure_rows(db, user)
+    months = Counter(_aware(e.first_seen_at).strftime("%Y-%m") for e, _, _ in rows)
+    classes = Counter(c for _, _, b in rows for c in (b.data_classes or []))
+    notes = list(db.scalars(_owned_notifications(user)))
+    scans = [_aware(w.last_scan_at) for w in ws if w.last_scan_at]
+    return DashboardSummary(
+        watches=len(ws), verified_watches=sum(1 for w in ws if w.verified_at), exposures=len(rows),
+        pending_notifications=sum(1 for n in notes if n.status == NotificationStatus.PENDING),
+        failed_notifications=sum(1 for n in notes if n.status == NotificationStatus.FAILED),
+        last_scan_at=max(scans) if scans else None,
+        exposures_by_month=[MonthCount(month=m, count=c) for m, c in sorted(months.items())],
+        data_classes=[ClassCount(data_class=k, count=v) for k, v in classes.most_common(10)],
+        provider_mode=get_settings().provider_mode, simulated=any(b.provider == "mock" for _, _, b in rows),
     )

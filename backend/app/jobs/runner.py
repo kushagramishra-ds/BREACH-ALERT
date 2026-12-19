@@ -90,6 +90,10 @@ def run_step(worker, scheduler, dispatch=None) -> str:
 
 
 def main() -> None:
+    from backend.app.core.env import load_env
+
+    load_env()
+    get_settings.cache_clear()
     s = get_settings()
     configure_logging(s.log_level)
     worker, scheduler = build(s)

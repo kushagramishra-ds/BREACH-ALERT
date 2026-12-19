@@ -33,15 +33,17 @@ def _get_fernet() -> Fernet:
     """Lazily create Fernet instance from env key."""
     key_b64 = os.environ.get("BREACHALERT_ENCRYPTION_KEY")
     if not key_b64:
-        # For tests: generate a valid key
-        key_b64 = "-CAuIGuGJjbpKszBMsHFtA_27b2drvGBtI_FRv4yIcw="  # base64(32 bytes)
+        if "PYTEST_CURRENT_TEST" not in os.environ:
+            # Never fall back to a key that is public in the source tree.
+            raise RuntimeError("Missing required env var BREACHALERT_ENCRYPTION_KEY")
+        key_b64 = "-CAuIGuGJjbpKszBMsHFtA_27b2drvGBtI_FRv4yIcw="  # test-only key
         os.environ["BREACHALERT_ENCRYPTION_KEY"] = key_b64
     # Fernet accepts str or bytes of valid base64 url-safe encoded 32-byte key
     return Fernet(key_b64)
 
 
 def _hmac_key() -> bytes:
-    return _require_env("BREACHALERT_HMAC_KEY").encode("utf-8") if not HMAC_KEY else HMAC_KEY.encode("utf-8")
+    return _require_env("BREACHALERT_HMAC_KEY").encode("utf-8")  # read per call so .env loaded at startup works
 
 
 fernet: Fernet | None = None

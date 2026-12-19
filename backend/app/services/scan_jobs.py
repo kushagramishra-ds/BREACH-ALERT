@@ -21,15 +21,17 @@ def _session():
 def db_resolve_request(job: Job) -> Optional[LookupRequest]:
     """Load the watch and decrypt its email in memory only. None if deleted/unverified.
 
-    consent_to_share_email stays False until per-user consent is stored (open item from M6),
-    so a live HIBP adapter refuses (consent_required) rather than sharing an email unasked.
+    consent_to_share_email is true only if the user opted in (users.hibp_consent_at); otherwise
+    a live HIBP adapter refuses (consent_required) instead of sharing the email unasked.
     """
     db = _session()
     try:
         w = db.get(WatchedEmail, job.watch_id)
         if w is None or w.status == WatchStatus.DELETED or w.verified_at is None:
             return None
-        return LookupRequest(watch_id=w.id, email=decrypt_email(w.email_encrypted), consent_to_share_email=False)
+        user = db.get(User, w.user_id)
+        consent = bool(user and user.hibp_consent_at)
+        return LookupRequest(watch_id=w.id, email=decrypt_email(w.email_encrypted), consent_to_share_email=consent)
     finally:
         db.close()
 

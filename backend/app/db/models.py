@@ -86,6 +86,8 @@ class User(Base):
     plan_entitlements: Mapped[Optional[dict]] = mapped_column(JSON, nullable=True)
     # Optional SMS destination (Family plan); encrypted like emails. Never logged.
     phone_encrypted: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    # Explicit opt-in to sending watched emails to HIBP (direct lookup). None = not consented.
+    hibp_consent_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, nullable=False)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=_utcnow, onupdate=_utcnow, nullable=False

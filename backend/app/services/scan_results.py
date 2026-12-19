@@ -65,6 +65,7 @@ def record_result(db: Session, watch_id: str, result: LookupResult, now: Optiona
             if create_alert(db, watch, b.name, now) is not None:
                 new += 1
         watch.last_scan_at = now
+    watch.scan_status = ScanStatus.COMPLETED if ok else ScanStatus.FAILED
     try:
         db.commit()
     except IntegrityError:  # another worker recorded the same exposure first: nothing more to do

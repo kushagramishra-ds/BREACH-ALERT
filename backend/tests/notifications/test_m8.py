@@ -291,15 +291,3 @@ def test_build_senders_defaults_to_mock_and_never_silently_falls_back():
     with pytest.raises(ValueError):
         build_senders(Settings(sms_provider="twilio", **base))
     assert not build_senders(Settings(email_provider="sendgrid", sendgrid_api_key="k", **base))["email"].simulated
-
-
-def test_mock_route_scan_returns_recommendations():
-    from fastapi.testclient import TestClient
-    from backend.app.main import create_app
-
-    with TestClient(create_app()) as c:
-        c.post("/api/v1/plan/switch", json={"plan": "family"})
-        c.post("/api/v1/watches/a1/scan")
-        items = c.get("/api/v1/exposures").json()["items"]
-        assert items and "Passwords" in items[0]["data_classes"]
-        assert any("Change affected passwords" in x for x in items[0]["recommendations"])
