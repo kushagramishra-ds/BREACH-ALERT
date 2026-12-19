@@ -4,7 +4,7 @@
 **Execution environment:** Antigravity IDE, local Windows development workstation  
 **Primary specification:** Supplied BreachAlert student resource pack  
 **Delivery approach:** Modular monolith, milestone-based, test-first where practical  
-**Status:** Milestone 7 code complete; real-Redis verification pending Docker install
+**Status:** Milestone 7 complete and verified on real Redis
 
 ---
 
@@ -810,7 +810,7 @@ Stop at every milestone gate and wait for owner approval before proceeding to th
 **Next milestone (not started):** Milestone 7 — Redis cache, rate-limited queue and scheduler
 
 ### Milestone 7 — Redis cache, rate-limited queue and scheduler (2026-12-20)
-**Status:** partial — implemented and tested against fakeredis (173 passed); the same tests have not yet run against real Redis because Docker/WSL are not installed on this machine  
+**Status:** complete — verified on real Redis 7.4 in Docker (2026-12-20, after Docker Desktop + WSL2 install)  
 **Source requirements addressed:** Redis cache, bounded rate-limited queue, daily Family-only scheduler (OQ-01), bounded retries with backoff, restart safety, health checks, env configuration  
 **Files inspected/changed:** Created `docker-compose.yml`, `requirements-dev.txt`, `backend/app/jobs/{redis_client,cache,job_queue,rate_limit,handler,worker,scheduler,runner}.py`, `backend/app/services/scan_jobs.py`, `backend/tests/jobs/`, `docs/redis-queue.md`; changed `backend/app/main.py` (`/ready` pings Redis when configured), `core/config.py`, `providers/{mock,hibp}.py` (providers declare `simulated`), `.env.example`, `requirements.txt`  
 **Implementation summary:** Redis 7 in Compose (localhost-only, password, AOF, noeviction, healthcheck). Reliable at-least-once queue with leases, delayed set, dead-letter list and per-watch dedupe; payloads hold ids only. Sliding-window limiter shared across workers plus provider pause on 429/401/403. Worker decision table (ack / defer / backoff-retry / dead-letter / drop). Scheduler with per-day Redis guard and catch-up after restart. Cache keyed by HMAC digest, successes only, simulated and real separated. Runner with graceful shutdown that survives Redis outages  
@@ -818,4 +818,12 @@ Stop at every milestone gate and wait for owner approval before proceeding to th
 **Security/privacy review:** Redis bound to 127.0.0.1 with required password (compose refuses to start without one); no email in keys, payloads, dead letters or logs (tested); handler exceptions log only the class name; cache never stores failures; mocked data cannot be served as real. Found and fixed: cache get/put could disagree on the simulated flag; providers now declare it  
 **Open issues or decisions needed:** Install Docker (steps in `docs/redis-queue.md`) and run the real-Redis tests; per-user HIBP consent storage; wire `on_result` and API scan endpoints to the queue (M8); set `PROVIDER_RPM` from the real HIBP plan; no Dockerfile for the API/worker yet (M12)  
 **Next milestone (not started):** Milestone 8 — Notifications and actionable recommendations
+
+**Real-Redis verification (2026-12-20):**
+- Compose Redis healthy; password enforced (no-password connection rejected); AOF on, `noeviction`.
+- `python -m pytest -q`: 210 passed, 0 skipped. The 36 `[real]` variants all pass.
+- Queue survives `docker compose restart redis` and a hard `kill`: ready, delayed and in-flight jobs plus dedupe keys intact.
+- Worker process against real Redis and a real database: scheduler queued only verified Family watches, daily guard blocked a rerun, jobs processed, cache populated with no email in keys/values, manual rescans served from cache without using a rate-limit slot, heartbeat present.
+- Bugs found and fixed during verification: (1) the worker process crashed if the scheduler's DB query failed (now logged and survived, tested); (2) a test depended on the developer's `.env` (now isolated); (3) `localhost` added about 2 s per connection on Windows (docs and `.env.example` now use `127.0.0.1`).
+- Not covered: `/ready` against the live API with real Redis was only exercised via fakeredis plus a stand-in down client.
 

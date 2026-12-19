@@ -17,13 +17,15 @@ Docker was not installed when this milestone was built; WSL was not installed ei
 ```powershell
 cd breachalert-data-breach-monitoring
 copy .env.example .env      # then edit .env (never commit it)
-# set REDIS_PASSWORD=<random>  and  BREACHALERT_REDIS_URL=redis://:<same password>@localhost:6379/0
+# set REDIS_PASSWORD=<random>  and  BREACHALERT_REDIS_URL=redis://:<same password>@127.0.0.1:6379/0
 docker compose up -d redis
 docker compose ps           # STATUS should become "healthy"
 docker compose exec redis redis-cli ping    # PONG
 ```
 
 Redis listens on `127.0.0.1:6379` only, requires the password, uses append-only persistence (`appendfsync everysec`) on the `redis-data` volume, and `noeviction` so queued jobs are never silently dropped. `docker compose restart redis` or a reboot keeps the queue. `docker compose down -v` deletes it.
+
+Use `127.0.0.1`, not `localhost`, in the Redis URLs. On Windows `localhost` tries IPv6 first, and Redis is bound to IPv4 only, so every new connection waits about 2 s (measured: 2.05 s vs 0.002 s).
 
 ## 3. Run
 
@@ -37,7 +39,7 @@ Offline tests (fakeredis) and real-Redis tests:
 
 ```powershell
 python -m pytest -q backend/tests/jobs
-$env:BREACHALERT_TEST_REDIS_URL = "redis://:<password>@localhost:6379/15"   # DB 15 is FLUSHED
+$env:BREACHALERT_TEST_REDIS_URL = "redis://:<password>@127.0.0.1:6379/15"   # DB 15 is FLUSHED
 python -m pytest -q backend/tests/jobs     # now the [real] variants run too
 ```
 

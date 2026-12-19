@@ -349,13 +349,20 @@ def test_ready_endpoint_reports_redis_state(monkeypatch):
         config.get_settings.cache_clear()
 
 
-def test_ready_without_redis_configured_stays_ready():
+def test_ready_without_redis_configured_stays_ready(monkeypatch):
     from fastapi.testclient import TestClient
+    from backend.app.core import config
     from backend.app.main import create_app
 
-    with TestClient(create_app()) as c:
-        body = c.get("/ready").json()
-        assert body["status"] == "ready" and body["redis"] == "not_configured"
+    # An empty env var overrides any local .env, so this test is independent of the dev setup.
+    monkeypatch.setenv("BREACHALERT_REDIS_URL", "")
+    config.get_settings.cache_clear()
+    try:
+        with TestClient(create_app()) as c:
+            body = c.get("/ready").json()
+            assert body["status"] == "ready" and body["redis"] == "not_configured"
+    finally:
+        config.get_settings.cache_clear()
 
 
 def test_runner_build_wires_mock_provider_with_cache_and_scheduler(monkeypatch):
@@ -368,3 +375,18 @@ def test_runner_build_wires_mock_provider_with_cache_and_scheduler(monkeypatch):
     worker, scheduler = runner.build(s)
     assert worker.handler._provider.simulated is True and worker.max_attempts == s.queue_max_attempts
     assert scheduler.hour_utc == s.scheduler_hour_utc
+
+
+def test_scheduler_failure_does_not_stop_job_processing(r, caplog):
+    from backend.app.jobs.runner import run_step
+
+    def broken():
+        raise RuntimeError("db down: secret detail")
+
+    p = Scripted(res(O.NO_MATCH))
+    q, w = make_worker(r, p)
+    q.enqueue("w1", now=T0)
+    sched = Scheduler(r, q, broken, hour_utc=0)
+    assert run_step(w, sched) == "done" and p.calls == 1       # job still processed
+    assert "secret detail" not in caplog.text                  # only the exception class is logged
+    assert not r.keys("ba:sched:ran:*")                        # guard not set, so it retries next loop

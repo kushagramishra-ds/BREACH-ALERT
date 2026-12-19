@@ -46,6 +46,18 @@ def build(settings=None):
     return worker, scheduler
 
 
+def run_step(worker, scheduler) -> str:
+    """One loop iteration. A scheduler failure (e.g. database down) is logged by class name
+    and must not stop job processing; Redis errors propagate so main() can back off."""
+    try:
+        scheduler.tick()
+    except redis.RedisError:
+        raise
+    except Exception as exc:
+        log.error("scheduler tick failed (%s); will retry next iteration", type(exc).__name__)
+    return worker.process_one()
+
+
 def main() -> None:
     s = get_settings()
     configure_logging(s.log_level)
@@ -56,8 +68,7 @@ def main() -> None:
     log.info("worker started provider=%s rpm=%d", s.provider_mode, s.provider_rpm)
     while not stop["flag"]:
         try:
-            scheduler.tick()
-            state = worker.process_one()
+            state = run_step(worker, scheduler)
         except redis.RedisError as exc:
             log.error("redis unavailable (%s); retrying in 5s", type(exc).__name__)
             time.sleep(5)
