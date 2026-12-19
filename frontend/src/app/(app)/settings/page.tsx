@@ -17,6 +17,8 @@ export default function SettingsPage() {
   const [ack, setAck] = useState(false);
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
   const [confirmText, setConfirmText] = useState("");
+  const [curPw, setCurPw] = useState("");
+  const [newPw, setNewPw] = useState("");
 
   async function act(fn: () => Promise<unknown>, ok: string) {
     setMsg(null);
@@ -63,6 +65,19 @@ export default function SettingsPage() {
               onClick={() => act(() => api("/plan/switch", { method: "POST", body: { plan: p } }), `Switched to ${p} (development only).`)}>{p}</Button>
           ))}
           <p className="w-full text-xs text-muted-foreground">Plan switching is for local development. Billing is not connected yet.</p>
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader><CardTitle className="text-base">Security</CardTitle><CardDescription>Change your password or end every session on every device.</CardDescription></CardHeader>
+        <CardContent className="space-y-4">
+          <form className="grid gap-3 sm:grid-cols-2" onSubmit={(e) => { e.preventDefault(); if (newPw.length < 12) return setMsg({ ok: false, text: "Use a new password of at least 12 characters." });
+            act(() => api("/auth/password", { method: "POST", body: { current_password: curPw, new_password: newPw } }), "Password changed. Other devices were signed out.").then(() => { setCurPw(""); setNewPw(""); }); }}>
+            <div className="space-y-2"><Label htmlFor="cur">Current password</Label><Input id="cur" type="password" autoComplete="current-password" required value={curPw} onChange={(e) => setCurPw(e.target.value)} /></div>
+            <div className="space-y-2"><Label htmlFor="new">New password</Label><Input id="new" type="password" autoComplete="new-password" required value={newPw} onChange={(e) => setNewPw(e.target.value)} /></div>
+            <div className="sm:col-span-2"><Button type="submit" variant="outline">Change password</Button></div>
+          </form>
+          <Button variant="outline" onClick={async () => { try { await api("/auth/logout-all", { method: "POST" }); hardNavigate("/login"); } catch (e) { setMsg({ ok: false, text: errorText(e) }); } }}>Sign out of all devices</Button>
         </CardContent>
       </Card>
 

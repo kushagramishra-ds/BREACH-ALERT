@@ -54,6 +54,7 @@ export function AuthForm({ mode }: { mode: "login" | "register" }) {
               <Label htmlFor="password">Password</Label>
               <Input id="password" type="password" required autoComplete={register ? "new-password" : "current-password"} value={password} onChange={(e) => setPassword(e.target.value)} />
               {register && <p className="text-xs text-muted-foreground">At least 12 characters.</p>}
+              {!register && <p className="text-xs"><Link className="text-muted-foreground underline" href="/forgot-password">Forgot password?</Link></p>}
             </div>
             <Button type="submit" className="w-full" disabled={busy}>{busy ? "Please wait…" : register ? "Create account" : "Sign in"}</Button>
           </form>

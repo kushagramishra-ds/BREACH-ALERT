@@ -19,7 +19,7 @@ from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
 from backend.app.api.deps import get_db
-from backend.app.core import config, session as sess
+from backend.app.core import config
 from backend.app.db.base import Base
 from backend.app.db.models import WatchedEmail
 from backend.app.main import create_app
@@ -115,9 +115,6 @@ def test_unauthenticated_and_forged_sessions_are_rejected(env):
         assert c.get("/api/v1" + path).status_code == 401
     c.cookies.set("ba_session", "someone.9999999999." + "0" * 64)
     assert c.get("/api/v1/watches").status_code == 401
-    assert sess.verify(sess.issue("u1", now=1000, ttl=10), now=2000) is None  # expired
-    tok = sess.issue("u1")
-    assert sess.verify(tok) == "u1" and sess.verify(tok[:-1] + ("0" if tok[-1] != "0" else "1")) is None
 
 
 def test_csrf_required_for_mutations(client):
@@ -188,6 +185,7 @@ def test_verification_flow_and_bad_token(client, env):
 
 def test_verification_token_not_echoed_in_production(client, monkeypatch):
     monkeypatch.setenv("BREACHALERT_ENV", "production")
+    monkeypatch.setenv("BREACHALERT_COOKIE_SECURE", "false")  # TestClient speaks plain http
     config.get_settings.cache_clear()
     try:
         wid = add_watch(client)

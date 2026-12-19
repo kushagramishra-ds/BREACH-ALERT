@@ -11,15 +11,16 @@ from collections import Counter
 from datetime import UTC, datetime
 from typing import Any
 
-from fastapi import APIRouter, Depends, Path, Query, Request, Response
+from fastapi import APIRouter, BackgroundTasks, Depends, Path, Query, Request, Response
 from fastapi.responses import JSONResponse
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from backend.app.api.deps import clear_session_cookies, current_user, get_db, set_session_cookies
+from backend.app.api.deps import clear_session_cookies, client_ip, current_user, get_db, set_session_cookies
 from backend.app.core.config import get_settings
 from backend.app.core.errors import ApiProblem, forbidden, not_found, service_unavailable
-from backend.app.core.security import decrypt_email, email_digest
+from backend.app.core import throttle
+from backend.app.core.security import decrypt_email, email_digest, hash_password, keyed_digest, verify_password
 from backend.app.db.models import (
     Breach, Exposure, Notification, NotificationStatus, Plan, Scan, ScanStatus, User, WatchedEmail, WatchStatus,
 )
@@ -29,7 +30,10 @@ from backend.app.providers.disclosure import HIBP_ATTRIBUTION, HIBP_EMAIL_SHARIN
 from backend.app.schemas.app import (
     Attribution, ClassCount, ConsentResponse, ConsentUpdate, DashboardSummary, MonthCount, ResendResponse,
 )
-from backend.app.schemas.auth import LoginRequest, RegisterRequest, RegisterResponse, UserResponse
+from backend.app.schemas.auth import (
+    LoginRequest, PasswordChange, PasswordResetConfirm, PasswordResetRequest, PasswordResetRequested,
+    RegisterRequest, RegisterResponse, UserResponse,
+)
 from backend.app.schemas.exposures import ExposureListResponse, ExposureResponse
 from backend.app.schemas.notifications import NotificationListResponse, NotificationResponse
 from backend.app.schemas.plan import AccountResponse, PlanResponse, PlanSwitchRequest, entitlements_for
@@ -37,6 +41,7 @@ from backend.app.schemas.watches import (
     ScanListResponse, ScanResponse, ScanTriggerResponse, VerifyRequest, VerifyResponse, WatchCreate,
     WatchListResponse, WatchResponse, mask_email,
 )
+from backend.app.services import password_reset, sessions
 from backend.app.services.auth import login as svc_login, register as svc_register
 from backend.app.services.deletion import delete_account as svc_delete_account
 from backend.app.services.recommendations import recommend_text
@@ -112,8 +117,23 @@ def api_health() -> JSONResponse:
 
 
 # ------------------------------------------------------------------ auth
+def _start_session(db: Session, response: Response, user: User) -> None:
+    set_session_cookies(response, sessions.create_session(db, user.id))
+
+
+def _locked(wait: int) -> ApiProblem:
+    return ApiProblem(429, "Too Many Requests", f"Too many attempts. Try again in {max(1, -(-wait // 60))} minute(s).",
+                      "rate-limited", headers={"Retry-After": str(wait)})
+
+
+def _check_locks(db: Session, *keys: str) -> None:
+    wait = max((throttle.retry_after(db, k) for k in keys), default=0)
+    if wait:
+        raise _locked(wait)
+
+
 @router.post("/auth/register", status_code=201, response_model=RegisterResponse, tags=["auth"])
-def register(payload: RegisterRequest, response: Response, db: Session = Depends(get_db)) -> RegisterResponse:
+def register(payload: RegisterRequest, request: Request, response: Response, db: Session = Depends(get_db)) -> RegisterResponse:
     email = payload.email.strip()
     if not _EMAIL.match(email):
         raise ApiProblem(422, "Validation Error", "Invalid email format", "validation-error")
@@ -122,24 +142,97 @@ def register(payload: RegisterRequest, response: Response, db: Session = Depends
         if res.error == "email_already_registered":
             raise ApiProblem(409, "Conflict", "Could not create the account with those details", "conflict")
         raise ApiProblem(422, "Validation Error", "Invalid registration details", "validation-error")
-    set_session_cookies(response, res.user.id)
+    _start_session(db, response, res.user)
     return RegisterResponse(user=_user_dto(res.user))
 
 
 @router.post("/auth/login", response_model=RegisterResponse, tags=["auth"])
-def login(payload: LoginRequest, response: Response, db: Session = Depends(get_db)) -> RegisterResponse:
+def login(payload: LoginRequest, request: Request, response: Response, db: Session = Depends(get_db)) -> RegisterResponse:
+    acct = f"login:acct:{keyed_digest('acct', payload.email.strip().lower())}"
+    ip = f"login:ip:{keyed_digest('ip', client_ip(request))}"
+    _check_locks(db, acct, ip)  # before any password check: locked means locked, right password or not
     res = svc_login(db, payload.email.strip(), payload.password)
     if not res.success:  # same message for unknown user and wrong password
+        throttle.record_failure(db, acct, throttle.LOGIN_ACCOUNT)
+        throttle.record_failure(db, ip, throttle.LOGIN_IP)
         raise ApiProblem(401, "Authentication Failed", "Invalid email or password", "credentials-invalid")
-    set_session_cookies(response, res.user.id)
+    throttle.reset(db, acct)
+    _start_session(db, response, res.user)
     return RegisterResponse(user=_user_dto(res.user))
 
 
 @router.post("/auth/logout", status_code=204, tags=["auth"])
-def logout(user: User = Depends(current_user)) -> Response:
+def logout(request: Request, user: User = Depends(current_user), db: Session = Depends(get_db)) -> Response:
+    sessions.revoke(db, request.state.session_id)  # the cookie is dead server-side immediately
     resp = Response(status_code=204)
     clear_session_cookies(resp)
     return resp
+
+
+@router.post("/auth/logout-all", status_code=204, tags=["auth"])
+def logout_all(user: User = Depends(current_user), db: Session = Depends(get_db)) -> Response:
+    sessions.revoke_all(db, user.id)
+    resp = Response(status_code=204)
+    clear_session_cookies(resp)
+    return resp
+
+
+@router.post("/auth/password", status_code=204, tags=["auth"])
+def change_password(payload: PasswordChange, request: Request, user: User = Depends(current_user),
+                    db: Session = Depends(get_db)) -> Response:
+    key = f"pwchange:acct:{keyed_digest('acct', user.id)}"
+    _check_locks(db, key)
+    if not verify_password(payload.current_password, user.password_hash):
+        throttle.record_failure(db, key, throttle.LOGIN_ACCOUNT)
+        raise ApiProblem(403, "Forbidden", "Current password is incorrect", "credentials-invalid")
+    throttle.reset(db, key)
+    user.password_hash = hash_password(payload.new_password)
+    db.commit()
+    sessions.revoke_all(db, user.id, except_id=request.state.session_id)  # other devices are signed out
+    return Response(status_code=204)
+
+
+@router.post("/auth/password-reset/request", status_code=202, response_model=PasswordResetRequested, tags=["auth"])
+def password_reset_request(payload: PasswordResetRequest, request: Request, tasks: BackgroundTasks,
+                           db: Session = Depends(get_db)) -> PasswordResetRequested:
+    """Always answers the same way, whether or not the account exists."""
+    email = payload.email.strip().lower()
+    acct = f"reset:acct:{keyed_digest('acct', email)}"
+    ip = f"reset:ip:{keyed_digest('ip', client_ip(request))}"
+    _check_locks(db, acct, ip)
+    throttle.record_failure(db, acct, throttle.RESET_REQUEST_ACCOUNT)  # every request counts, not just failures
+    throttle.record_failure(db, ip, throttle.RESET_REQUEST_IP)
+    created = password_reset.create_reset(db, email)
+    s = get_settings()
+    dev_token = None
+    if created:
+        user, token = created
+        link = f"{s.frontend_url.rstrip('/')}/reset-password?token={token}"
+        body = (f"Someone asked to reset your BreachAlert password. Use this link within "
+                f"{s.password_reset_ttl_minutes} minutes:\n{link}\n\nIf this was not you, ignore this message; "
+                "your password has not changed.")
+        to = decrypt_email(user.email_encrypted)
+        senders = _senders(request)
+        tasks.add_task(senders["email"].send, Message("email", to, body, f"pwreset:{user.id}:{token[:8]}", "Reset your BreachAlert password"))
+        if not s.is_production and s.email_provider == "mock":
+            dev_token = token
+    return PasswordResetRequested(dev_reset_token=dev_token)
+
+
+@router.post("/auth/password-reset/confirm", status_code=204, tags=["auth"])
+def password_reset_confirm(payload: PasswordResetConfirm, request: Request, tasks: BackgroundTasks,
+                           db: Session = Depends(get_db)) -> Response:
+    ip = f"reset-confirm:ip:{keyed_digest('ip', client_ip(request))}"
+    _check_locks(db, ip)
+    user = password_reset.confirm_reset(db, payload.token, payload.new_password)
+    if user is None:
+        throttle.record_failure(db, ip, throttle.RESET_CONFIRM_IP)
+        raise ApiProblem(400, "Bad Request", "This reset link is invalid or has expired", "invalid-token")
+    throttle.reset(db, f"login:acct:{keyed_digest('acct', decrypt_email(user.email_encrypted).lower())}")
+    body = "Your BreachAlert password was just changed and all sessions were signed out. If this was not you, reset it again and contact support."
+    tasks.add_task(_senders(request)["email"].send, Message("email", decrypt_email(user.email_encrypted), body,
+                                                         f"pwchanged:{user.id}:{payload.token[:8]}", "Your BreachAlert password was changed"))
+    return Response(status_code=204)
 
 
 @router.get("/auth/me", response_model=UserResponse, tags=["auth"])

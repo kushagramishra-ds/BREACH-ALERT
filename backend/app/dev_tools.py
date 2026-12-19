@@ -25,6 +25,7 @@ def setup() -> None:
         "BREACHALERT_ENCRYPTION_KEY": Fernet.generate_key().decode(),
         "BREACHALERT_HMAC_KEY": secrets.token_hex(32),
         "BREACHALERT_DATABASE_URL": "sqlite:///./breachalert-dev.db",
+        "BREACHALERT_TRUSTED_PROXY_HOPS": "1",  # the Next.js dev proxy appends the client address
     }
     lines = [f"{k}={v}" for k, v in add.items() if k not in have]
     if lines:

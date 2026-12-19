@@ -851,3 +851,9 @@ Stop at every milestone gate and wait for owner approval before proceeding to th
 **Open:** no automated frontend/browser tests in the repo; no phone entry/verification (SMS has no recipients); no password reset or login throttling; logout is cookie-clearing only (12 h token TTL); live HIBP/SendGrid/Twilio unverified (no credentials); Postgres path and migrations 0002/0003 not run on a real Postgres; API/worker/web have no Dockerfiles yet (M12).
 **Next milestone (not started):** Milestone 10 — Plans and optional sandbox billing
 
+### Auth hardening (2026-12-20, between M9 and M10)
+**Status:** complete — details and remaining gaps in `docs/security.md`
+**Delivered:** DB-backed revocable sessions (digest-only, idle + absolute expiry), logout/logout-all/password change revoke immediately, login throttling with escalating lockouts (account + IP), single-use time-limited password reset (digest-only), cookie hardening (`__Host-`/Secure in prod, HttpOnly, SameSite=Lax), trusted-proxy-aware client IP, account deletion now also purges sessions, reset tokens and deliveries. Migration 0004. Frontend: forgot/reset pages, change password, sign out everywhere.
+**Tests:** 240 passed, 0 skipped (real Redis); ~40 new auth tests (expiry, token reuse, logout with copied cookie, rate limits, spoofed XF). Live via Next proxy: logout invalidates copied cookie, 6th bad login 429 + Retry-After, lock blocks correct password, other users unaffected, reset single-use, no passwords/tokens in logs. Frontend lint and build clean.
+**Next milestone (not started):** Milestone 10 — Plans and optional sandbox billing
+

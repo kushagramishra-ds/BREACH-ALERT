@@ -63,11 +63,15 @@ def register(db: Session, email: str, password: str, plan: str = "free") -> Auth
     return AuthResult(success=True, user=user)
 
 
+_DUMMY_HASH = hash_password(secrets.token_hex(16))
+
+
 def login(db: Session, email: str, password: str) -> AuthResult:
     """Validate credentials and return user + auth token."""
     digest = email_digest(email)
     user = db.query(User).filter(User.email_digest == digest).first()
     if not user:
+        verify_password(password, _DUMMY_HASH)  # same work as a real check: no timing difference
         return AuthResult(success=False, error="credentials_invalid")
 
     if not verify_password(password, user.password_hash):

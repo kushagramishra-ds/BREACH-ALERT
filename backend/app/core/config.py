@@ -20,6 +20,12 @@ class Settings(BaseSettings):
     debug: bool = False
     log_level: str = "INFO"
 
+    # --- authentication hardening ---
+    session_ttl_seconds: int = Field(default=12 * 3600, ge=60)   # absolute lifetime
+    session_idle_seconds: int = Field(default=2 * 3600, ge=60)   # inactivity timeout
+    password_reset_ttl_minutes: int = Field(default=30, ge=5, le=240)
+    cookie_secure: bool | None = None  # None = secure in production only; set true behind HTTPS in staging
+    trusted_proxy_hops: int = Field(default=0, ge=0, le=5)  # reverse proxies that append X-Forwarded-For
     frontend_url: str = "http://localhost:3000"
     cors_origins: str = "http://localhost:5173,http://localhost:3000"
 
@@ -70,6 +76,10 @@ class Settings(BaseSettings):
     @property
     def cors_origin_list(self) -> list[str]:
         return [o.strip() for o in self.cors_origins.split(",") if o.strip()]
+
+    @property
+    def secure_cookies(self) -> bool:
+        return self.is_production if self.cookie_secure is None else self.cookie_secure
 
     @property
     def is_production(self) -> bool:

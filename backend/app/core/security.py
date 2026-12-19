@@ -91,6 +91,12 @@ def make_token() -> str:
     return secrets.token_urlsafe(32)
 
 
+def keyed_digest(purpose: str, value: str) -> str:
+    """HMAC-SHA256 of `value`, domain-separated by `purpose` (session / pwreset / ip / ...).
+    Deterministic, so it can be looked up, but useless without the server key."""
+    return hmac.new(_hmac_key(), f"{purpose}|{value}".encode("utf-8"), hashlib.sha256).hexdigest()
+
+
 def hash_token(token: str) -> str:
     return hashlib.sha256(token.encode("utf-8")).hexdigest()
 

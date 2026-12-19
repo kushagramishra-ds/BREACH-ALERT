@@ -21,6 +21,9 @@ from backend.app.db.models import (
     Exposure,
     Scan,
     Notification,
+    NotificationDelivery,
+    AuthSession,
+    PasswordResetToken,
     User,
 )
 
@@ -58,6 +61,12 @@ def delete_account(db: Session, user_id: str) -> bool:
     db.execute(delete(Scan).where(Scan.watch_id.in_(
         db.query(WatchedEmail.id).filter(WatchedEmail.user_id == user_id)
     )))
+    db.execute(delete(NotificationDelivery).where(NotificationDelivery.notification_id.in_(
+        db.query(Notification.id).filter(Notification.watch_id.in_(
+            db.query(WatchedEmail.id).filter(WatchedEmail.user_id == user_id)))
+    )))
+    db.execute(delete(AuthSession).where(AuthSession.user_id == user_id))
+    db.execute(delete(PasswordResetToken).where(PasswordResetToken.user_id == user_id))
     db.execute(delete(Notification).where(Notification.watch_id.in_(
         db.query(WatchedEmail.id).filter(WatchedEmail.user_id == user_id)
     )))
