@@ -14,6 +14,9 @@ passwords, and unknown accounts are throttled exactly like real ones (no enumera
 
 from __future__ import annotations
 
+import logging
+import threading
+import time
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Optional
@@ -107,6 +110,36 @@ if lu > t then return math.ceil(lu - t) end
 return 0
 """
 PREFIX = "ba:auth:"
+LOG_EVERY = 30.0  # seconds: an outage must be visible without one log line per blocked login
+
+log = logging.getLogger("breachalert.throttle")
+_h = {"failures": 0, "last_error": None, "last_error_at": None, "last_logged": 0.0, "lock": threading.Lock()}
+
+
+def health() -> dict:
+    """Process-local view of the Redis throttle store (for /ready and operators)."""
+    with _h["lock"]:
+        return {"status": "ok" if _h["failures"] == 0 else "unavailable", "consecutive_failures": _h["failures"],
+                "last_error": _h["last_error"],
+                "last_error_age_s": None if _h["last_error_at"] is None else int(time.time() - _h["last_error_at"])}
+
+
+def _note_ok() -> None:
+    with _h["lock"]:
+        if _h["failures"]:
+            log.warning("auth throttle store recovered after %d failed operation(s)", _h["failures"])
+            _h["failures"] = 0
+
+
+def _note_error(exc: Exception) -> None:
+    now = time.time()
+    with _h["lock"]:
+        _h["failures"] += 1
+        _h["last_error"], _h["last_error_at"] = type(exc).__name__, now
+        if now - _h["last_logged"] >= LOG_EVERY:  # class only: the connection URL contains the Redis password
+            _h["last_logged"] = now
+            log.error("auth throttle store unavailable (%s, %d consecutive failures): failing closed, sign-in refused",
+                      type(exc).__name__, _h["failures"])
 
 
 class Limiter:
@@ -121,9 +154,12 @@ class Limiter:
         import redis as _redis
         from backend.app.core.errors import service_unavailable
         try:
-            return fn()
-        except _redis.RedisError:  # fail closed: no throttle means no login
+            out = fn()
+        except _redis.RedisError as exc:  # fail closed: no throttle means no login. No fallback of any kind.
+            _note_error(exc)
             raise service_unavailable("Sign-in is temporarily unavailable") from None
+        _note_ok()
+        return out
 
     def locked_for(self, *keys: str, now: Optional[datetime] = None) -> int:
         if self.r is None:

@@ -35,7 +35,28 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 
     if _resolve_database_url().startswith("sqlite"):
         create_all()
+    _log_startup_state()
     yield
+
+
+def _log_startup_state() -> None:
+    """One clear line per concern at boot, so a bad deployment is obvious in the logs before the first request."""
+    import logging
+
+    log = logging.getLogger("breachalert.startup")
+    s = get_settings()
+    if s.throttle_backend == "redis":
+        if not s.redis_url:
+            log.error("auth throttle needs BREACHALERT_REDIS_URL; sign-in will be refused until it is set (fail closed)")
+        else:
+            from backend.app.jobs.redis_client import get_redis, ping
+
+            ok = ping(get_redis(s.redis_url, socket_timeout=1.0, connect_timeout=1.0, retries=0))
+            (log.info if ok else log.error)("auth throttle Redis %s", "reachable" if ok else "UNREACHABLE: sign-in will be refused (fail closed)")
+    elif s.is_production:
+        log.error("production with the database throttle store: not race-free, use BREACHALERT_THROTTLE_BACKEND=redis")
+    if s.is_production and s.email_provider == "mock":
+        log.error("production with the mock email provider: account mail is NOT being delivered")
 
 
 def create_app() -> FastAPI:
@@ -69,10 +90,15 @@ def create_app() -> FastAPI:
 
     @app.get("/ready", include_in_schema=False)
     def readiness_check(request: Request) -> JSONResponse:
-        # Redis is checked only when configured; otherwise reported as not_configured.
-        # DB is still the in-memory M3 stub here (real DB probe arrives with deployment).
-        redis_state = "not_configured"
-        worker_state = "unknown"
+        """Readiness: 503 when Redis is unreachable or the deployment is misconfigured for production.
+        Everything else is reported so operators can alert on it."""
+        import time
+
+        from backend.app.core import throttle
+        from backend.app.notifications import auth_mail
+
+        redis_state, worker_state, latency_ms = "not_configured", "unknown", None
+        persistence, memory = "unknown", "unknown"
         if settings.redis_url:
             from backend.app.jobs.redis_client import get_redis, ping
             from backend.app.jobs.worker import HEARTBEAT_KEY
@@ -80,13 +106,34 @@ def create_app() -> FastAPI:
             client = getattr(request.app.state, "redis", None)
             if client is None:
                 client = request.app.state.redis = get_redis(settings.redis_url)
+            t0 = time.perf_counter()
             ok_redis = ping(client)
             redis_state = "ok" if ok_redis else "unavailable"
             if ok_redis:
+                latency_ms = round((time.perf_counter() - t0) * 1000, 1)
                 worker_state = "alive" if client.exists(HEARTBEAT_KEY) else "no_heartbeat"  # informational only
-        ok = redis_state != "unavailable"
+                try:
+                    info = client.info()
+                    # AOF is the only thing keeping queued jobs across a Redis restart: a failing write is an incident.
+                    persistence = "error" if info.get("aof_last_write_status") == "err" or info.get("rdb_last_bgsave_status") == "err" else "ok"
+                    mx = info.get("maxmemory") or 0
+                    memory = "unknown" if not mx else ("high" if info.get("used_memory", 0) / mx > 0.8 else "ok")
+                except Exception:  # noqa: BLE001  informational
+                    pass
+        problems = []
+        if settings.is_production:
+            if settings.throttle_backend != "redis":
+                problems.append("throttle_backend_not_redis_in_production")
+            if settings.email_provider == "mock":
+                problems.append("email_provider_mock_in_production")
+        if settings.throttle_backend == "redis" and not settings.redis_url:
+            problems.append("redis_url_missing_for_auth_throttle")  # sign-in would be refused (fail closed)
+        ok = redis_state != "unavailable" and not problems
         return JSONResponse(
-            {"status": "ready" if ok else "not_ready", "db": "ok", "redis": redis_state, "worker": worker_state},
+            {"status": "ready" if ok else "not_ready", "db": "ok", "redis": redis_state, "worker": worker_state,
+             "redis_latency_ms": latency_ms, "redis_persistence": persistence, "redis_memory": memory,
+             "throttle": {"backend": settings.throttle_backend, **(throttle.health() if settings.throttle_backend == "redis" else {})},
+             "email": {"provider": settings.email_provider, **auth_mail.health()}, "problems": problems},
             status_code=200 if ok else 503,
         )
 

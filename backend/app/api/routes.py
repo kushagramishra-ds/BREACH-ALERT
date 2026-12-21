@@ -18,7 +18,7 @@ from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from backend.app.api.deps import clear_session_cookies, client_ip, current_user, get_db, get_limiter, set_session_cookies
+from backend.app.api.deps import clear_session_cookies, client_ip, current_user, get_db, get_limiter, get_password_screen, set_session_cookies
 from backend.app.core.config import get_settings
 from backend.app.core.errors import ApiProblem, forbidden, not_found, service_unavailable
 from backend.app.core import throttle
@@ -26,6 +26,7 @@ from backend.app.core.security import decrypt_email, email_digest, hash_password
 from backend.app.db.models import (
     Breach, Exposure, Notification, NotificationStatus, Plan, Scan, ScanStatus, User, WatchedEmail, WatchStatus,
 )
+from backend.app.notifications import auth_mail
 from backend.app.notifications.base import Message
 from backend.app.notifications.templates import ATTRIBUTION
 from backend.app.providers.disclosure import HIBP_ATTRIBUTION, HIBP_EMAIL_SHARING_DISCLOSURE
@@ -140,6 +141,14 @@ def _check_locks(db: Session, request: Request, lim: throttle.Limiter, *keys: st
         raise _locked(wait)
 
 
+def _reject_compromised(screen, password: str) -> None:
+    """Breached passwords are refused (the answer depends only on the password, so it reveals nothing about accounts).
+    An unavailable checker fails open."""
+    if screen.is_compromised(password):
+        raise ApiProblem(422, "Validation Error",
+                         "This password has appeared in known data breaches. Please choose a different one.", "password-compromised")
+
+
 def _pair(email: str, ip: str) -> str:
     return keyed_digest("pair", f"{email.strip().lower()}|{ip}")
 
@@ -159,8 +168,9 @@ def _mail_gate(db: Session, request: Request, lim: throttle.Limiter, kind: str, 
 
 
 def _queue_mail(request: Request, tasks: BackgroundTasks, user: User, subject: str, body: str, key: str) -> None:
-    tasks.add_task(_senders(request)["email"].send,
-                   Message("email", decrypt_email(user.email_encrypted), body, key, subject))
+    kind = key.split(":", 1)[0]  # message kind only: the key also carries ids that must not reach logs
+    tasks.add_task(auth_mail.deliver, _senders(request)["email"],
+                   Message("email", decrypt_email(user.email_encrypted), body, key, subject), kind)
 
 
 def _verification_mail(request: Request, tasks: BackgroundTasks, db: Session, user: User) -> str:
@@ -181,11 +191,12 @@ def _dev_token(token: str | None) -> str | None:
 
 @router.post("/auth/register", status_code=202, response_model=RegisterAccepted, tags=["auth"])
 def register(payload: RegisterRequest, request: Request, tasks: BackgroundTasks, db: Session = Depends(get_db),
-             lim: throttle.Limiter = Depends(get_limiter)) -> RegisterAccepted:
+             lim: throttle.Limiter = Depends(get_limiter), screen=Depends(get_password_screen)) -> RegisterAccepted:
     """Same answer whether or not the address is already registered; the owner is told by email."""
     email = payload.email.strip()
     if not _EMAIL.match(email):
         raise ApiProblem(422, "Validation Error", "Invalid email format", "validation-error")
+    _reject_compromised(screen, payload.password)  # before the mail gate: a rejected typo must not use up the quota
     send = _mail_gate(db, request, lim, "register", email)
     try:
         res = svc_register(db, email, payload.password)
@@ -212,9 +223,10 @@ def register(payload: RegisterRequest, request: Request, tasks: BackgroundTasks,
 
 @router.post("/auth/verify-email", status_code=204, tags=["auth"])
 def verify_email(payload: EmailVerifyConfirm, request: Request, db: Session = Depends(get_db),
-                 lim: throttle.Limiter = Depends(get_limiter)) -> Response:
+                 lim: throttle.Limiter = Depends(get_limiter), screen=Depends(get_password_screen)) -> Response:
     ip = f"verify:ip:{keyed_digest('ip', client_ip(request))}"
     _check_locks(db, request, lim, ip)
+    _reject_compromised(screen, payload.password)  # before the token is consumed, so the link survives a retry
     user = email_verification.confirm(db, payload.token, payload.password)
     if user is None:
         lim.fail(ip, throttle.RESET_CONFIRM_IP)
@@ -285,7 +297,8 @@ def logout_all(request: Request, user: User = Depends(current_user), db: Session
 
 @router.post("/auth/password", status_code=204, tags=["auth"])
 def change_password(payload: PasswordChange, request: Request, user: User = Depends(current_user),
-                    db: Session = Depends(get_db), lim: throttle.Limiter = Depends(get_limiter)) -> Response:
+                    db: Session = Depends(get_db), lim: throttle.Limiter = Depends(get_limiter),
+                    screen=Depends(get_password_screen)) -> Response:
     key = f"pwchange:acct:{keyed_digest('acct', user.id)}"
     _check_locks(db, request, lim, key)
     if not verify_password(payload.current_password, user.password_hash):
@@ -293,6 +306,7 @@ def change_password(payload: PasswordChange, request: Request, user: User = Depe
         _audit(db, request, "password_changed", "failure", user=user)
         raise ApiProblem(403, "Forbidden", "Current password is incorrect", "credentials-invalid")
     lim.clear(key)
+    _reject_compromised(screen, payload.new_password)
     user.password_hash = hash_password(payload.new_password)
     db.commit()
     sessions.revoke_all(db, user.id, except_id=request.state.session_id)  # other devices are signed out
@@ -322,9 +336,11 @@ def password_reset_request(payload: PasswordResetRequest, request: Request, task
 
 @router.post("/auth/password-reset/confirm", status_code=204, tags=["auth"])
 def password_reset_confirm(payload: PasswordResetConfirm, request: Request, tasks: BackgroundTasks,
-                           db: Session = Depends(get_db), lim: throttle.Limiter = Depends(get_limiter)) -> Response:
+                           db: Session = Depends(get_db), lim: throttle.Limiter = Depends(get_limiter),
+                           screen=Depends(get_password_screen)) -> Response:
     ip = f"reset-confirm:ip:{keyed_digest('ip', client_ip(request))}"
     _check_locks(db, request, lim, ip)
+    _reject_compromised(screen, payload.new_password)  # before the token is consumed
     user = password_reset.confirm_reset(db, payload.token, payload.new_password)
     if user is None:
         lim.fail(ip, throttle.RESET_CONFIRM_IP)

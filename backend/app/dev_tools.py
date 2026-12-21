@@ -2,6 +2,7 @@
 
   python -m backend.app.dev_tools setup   # add missing keys + SQLite URL to .env (never overwrites)
   python -m backend.app.dev_tools seed    # demo Family user, 2 verified watches, simulated exposures
+  python -m backend.app.dev_tools mail-check you@your-domain.example   # send ONE real test email with the configured provider
 
 The demo data is simulated: it comes from fixtures/provider_responses.json via the mock provider.
 """
@@ -67,5 +68,32 @@ def seed() -> None:
     print(f"demo user: {DEMO_EMAIL} / {DEMO_PASSWORD}  (simulated data; plan: family)")
 
 
+def mail_check() -> None:
+    """Operator check for the real email provider (SendGrid). Sends a single plain test message to the address given
+    and prints only the outcome. The API key and the address are never printed or logged. With the mock provider it
+    refuses, because a mock cannot prove delivery."""
+    from backend.app.core.config import get_settings
+    from backend.app.core.env import load_env
+
+    load_env()
+    get_settings.cache_clear()
+    s = get_settings()
+    to = sys.argv[2] if len(sys.argv) > 2 else ""
+    if "@" not in to:
+        sys.exit("usage: python -m backend.app.dev_tools mail-check you@your-domain.example")
+    if s.email_provider == "mock":
+        sys.exit("BREACHALERT_EMAIL_PROVIDER is 'mock': nothing was sent. Set it to 'sendgrid' with BREACHALERT_SENDGRID_API_KEY "
+                 "and a BREACHALERT_EMAIL_FROM that is a verified sender or domain in SendGrid.")
+    from backend.app.notifications.base import Message
+    from backend.app.notifications.senders import build_senders
+
+    r = build_senders(s)["email"].send(Message("email", to, "This is a BreachAlert delivery check. No action is needed.",
+                                               "mail-check", "BreachAlert delivery check"))
+    if r.ok:
+        print(f"accepted by {s.email_provider} (202). Now confirm it arrived in the inbox, and check spam: acceptance is not delivery.")
+    else:
+        sys.exit(f"NOT accepted: {r.error} (retryable={r.retryable})")
+
+
 if __name__ == "__main__":
-    {"setup": setup, "seed": seed}.get(sys.argv[1] if len(sys.argv) > 1 else "", lambda: print(__doc__))()
+    {"setup": setup, "seed": seed, "mail-check": mail_check}.get(sys.argv[1] if len(sys.argv) > 1 else "", lambda: print(__doc__))()

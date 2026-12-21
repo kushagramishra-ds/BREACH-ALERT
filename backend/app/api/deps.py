@@ -75,16 +75,40 @@ def problem(status: int, title: str, detail: str, kind: str) -> ApiProblem:
     return ApiProblem(status, title, detail, kind)
 
 
+def _auth_redis(request: Request, *, required: bool):
+    """Redis client for throttling and the breached-password cache. Short timeouts: a hung Redis must not hang sign-in."""
+    client = getattr(request.app.state, "auth_redis", None)
+    if client is None:
+        url = get_settings().redis_url
+        if not url:
+            if required:
+                raise ApiProblem(503, "Service Unavailable", "Sign-in is temporarily unavailable", "service-unavailable")
+            return None
+        from backend.app.jobs.redis_client import get_redis
+        client = request.app.state.auth_redis = get_redis(url, socket_timeout=1.0, connect_timeout=1.0, retries=0)
+    return client
+
+
 def get_limiter(request: Request, db: Session = Depends(get_db)) -> throttle.Limiter:
     """Redis-backed limiter (atomic) unless the database store is explicitly selected."""
     s = get_settings()
     if s.throttle_backend == "database":
         return throttle.Limiter(db)
-    client = getattr(request.app.state, "redis", None)
-    if client is None:
-        if not s.redis_url:
-            raise ApiProblem(503, "Service Unavailable", "Sign-in is temporarily unavailable", "service-unavailable")
-        from backend.app.jobs.redis_client import get_redis
-        client = request.app.state.redis = get_redis(s.redis_url)
+    client = _auth_redis(request, required=True)
     return throttle.Limiter(db, client)
 
+
+def get_password_screen(request: Request):
+    from backend.app.services.password_screen import PasswordScreen
+
+    screen = getattr(request.app.state, "password_screen", None)
+    if screen is None:
+        s = get_settings()
+        client = None
+        if s.pwned_passwords_enabled:
+            from backend.app.providers.pwned_passwords import PwnedPasswordsClient
+            client = PwnedPasswordsClient(base_url=s.pwned_passwords_base_url, user_agent=s.hibp_user_agent,
+                                          timeout_seconds=s.pwned_passwords_timeout_seconds)
+        screen = request.app.state.password_screen = PasswordScreen(
+            client, _auth_redis(request, required=False), ttl_seconds=s.pwned_passwords_cache_ttl_seconds)
+    return screen

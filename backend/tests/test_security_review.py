@@ -287,7 +287,7 @@ def test_redis_limiter_lock_expiry_and_doubling(real_redis, env):
 
 def test_redis_backed_login_lockout_and_keys_hold_no_plaintext(monkeypatch, real_redis):
     app, _ = make_app(monkeypatch, "redis", TRUSTED_PROXY_HOPS="1")
-    app.state.redis = real_redis
+    app.state.auth_redis = real_redis
     signup(app)
     xff = lambda ip: {"X-Forwarded-For": ip}  # noqa: E731
     assert [login(app, pw="wrong-password-12", headers=xff("203.0.113.5")).status_code for _ in range(5)] == [401] * 5
@@ -299,7 +299,7 @@ def test_redis_backed_login_lockout_and_keys_hold_no_plaintext(monkeypatch, real
 
 def test_attacker_cannot_lock_the_owner_out_from_another_address(monkeypatch, real_redis):
     app, _ = make_app(monkeypatch, "redis", TRUSTED_PROXY_HOPS="1")
-    app.state.redis = real_redis
+    app.state.auth_redis = real_redis
     signup(app)
     for _ in range(5):
         login(app, pw="guess-guess-guess1", headers={"X-Forwarded-For": "198.51.100.66"})
@@ -309,7 +309,7 @@ def test_attacker_cannot_lock_the_owner_out_from_another_address(monkeypatch, re
 
 def test_distributed_guessing_hits_a_short_non_escalating_account_lock(monkeypatch, real_redis):
     app, _ = make_app(monkeypatch, "redis", TRUSTED_PROXY_HOPS="1")
-    app.state.redis = real_redis
+    app.state.auth_redis = real_redis
     signup(app)
     for i in range(30):
         assert login(app, pw="guess-guess-guess1", headers={"X-Forwarded-For": f"10.1.0.{i}"}).status_code == 401
@@ -319,7 +319,7 @@ def test_distributed_guessing_hits_a_short_non_escalating_account_lock(monkeypat
 
 def test_mail_ceiling_is_silent_so_strangers_cannot_block_password_reset(monkeypatch, real_redis):
     app, _ = make_app(monkeypatch, "redis", TRUSTED_PROXY_HOPS="1")
-    app.state.redis = real_redis
+    app.state.auth_redis = real_redis
     signup(app)
     codes = [TestClient(app).post(f"{API}/password-reset/request", json={"email": EMAIL},
                                   headers={"X-Forwarded-For": f"10.2.0.{i}"}).status_code for i in range(9)]
@@ -329,7 +329,7 @@ def test_mail_ceiling_is_silent_so_strangers_cannot_block_password_reset(monkeyp
 
 def test_throttle_fails_closed_when_redis_is_down(monkeypatch):
     app, _ = make_app(monkeypatch, "redis")
-    app.state.redis = redis_lib.Redis(host="127.0.0.1", port=1, socket_connect_timeout=0.2)
+    app.state.auth_redis = redis_lib.Redis(host="127.0.0.1", port=1, socket_connect_timeout=0.2)
     r = login(app)
     assert r.status_code == 503 and "set-cookie" not in r.headers
 

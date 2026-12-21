@@ -235,3 +235,41 @@ describe("session handling in the app shell", () => {
     expect(calls[1]).toMatchObject({ url: "/api/v1/auth/logout", method: "POST" });
   });
 });
+
+describe("breached passwords", () => {
+  const msg = "This password has appeared in known data breaches. Please choose a different one.";
+
+  it("registration shows the rejection and stays on the form", async () => {
+    mockFetch(problem(422, msg, "password-compromised"));
+    render(<AuthForm mode="register" />);
+    await fill("a@example.test", "Password-in-a-breach-1", /create account/i);
+    expect(await screen.findByRole("alert")).toHaveTextContent(/known data breaches/i);
+    expect(screen.queryByText(/check your email/i)).not.toBeInTheDocument();
+  });
+
+  it("confirmation keeps the form (the link is still valid) so another password can be tried", async () => {
+    nav.params = new URLSearchParams({ token: "t".repeat(32) });
+    const calls = mockFetch(problem(422, msg, "password-compromised"), { status: 204 });
+    render(<VerifyEmail />);
+    const u = userEvent.setup();
+    await u.type(screen.getByLabelText(/password/i), "Password-in-a-breach-1");
+    await u.click(screen.getByRole("button", { name: /confirm email/i }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(/known data breaches/i);
+    await u.clear(screen.getByLabelText(/password/i));
+    await u.type(screen.getByLabelText(/password/i), "unusual-horse-staple-battery-42");
+    await u.click(screen.getByRole("button", { name: /confirm email/i }));
+    expect(await screen.findByText(/email confirmed/i)).toBeInTheDocument();
+    expect(calls).toHaveLength(2);
+  });
+
+  it("reset does not claim the link is dead when only the password was rejected", async () => {
+    nav.params = new URLSearchParams({ token: "r".repeat(32) });
+    mockFetch(problem(422, msg, "password-compromised"));
+    render(<ResetPasswordForm />);
+    const u = userEvent.setup();
+    await u.type(screen.getByLabelText(/new password/i), "Password-in-a-breach-1");
+    await u.click(screen.getByRole("button", { name: /change password/i }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(/known data breaches/i);
+    expect(screen.queryByRole("link", { name: /request a new link/i })).not.toBeInTheDocument();
+  });
+});

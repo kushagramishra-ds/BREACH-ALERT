@@ -61,33 +61,41 @@ class PwnedPasswordsClient:
     def _res(self, outcome: PasswordCheckOutcome, count: int = 0, detail: str = "") -> PasswordCheckResult:
         return PasswordCheckResult(outcome, count, self._simulated, detail)
 
-    def check_sha1(self, sha1: str) -> PasswordCheckResult:
-        if not isinstance(sha1, str) or not _SHA1_RE.match(sha1):
-            return self._res(PasswordCheckOutcome.ERROR, detail="invalid SHA-1 hash")
-        sha1 = sha1.upper()
-        prefix, suffix = sha1[:5], sha1[5:]
+    def fetch_range(self, prefix: str) -> Optional[dict[str, int]]:
+        """`{SUFFIX: count}` for a 5-char prefix (padding rows dropped), or None on any failure."""
+        if not re.fullmatch(r"[0-9A-Fa-f]{5}", prefix or ""):
+            return None
         try:
             resp = self._client.get(
-                f"{self._base_url}/range/{prefix}",
+                f"{self._base_url}/range/{prefix.upper()}",
                 headers={"Add-Padding": "true", "user-agent": self._user_agent},
             )
-        except httpx.TimeoutException:
-            return self._res(PasswordCheckOutcome.ERROR, detail="request timed out")
-        except httpx.HTTPError:
-            return self._res(PasswordCheckOutcome.ERROR, detail="transport error")
+        except httpx.HTTPError:  # timeouts and transport errors alike
+            return None
         if resp.status_code != 200:
-            return self._res(PasswordCheckOutcome.ERROR, detail=f"provider returned {resp.status_code}")
+            return None
+        out: dict[str, int] = {}
         for line in resp.text.splitlines():
             cand, sep, count = line.strip().partition(":")
-            if not sep or cand.upper() != suffix:
+            if not sep:
                 continue
             try:
                 n = int(count)
             except ValueError:
-                return self._res(PasswordCheckOutcome.ERROR, detail="malformed response line")
+                return None  # malformed: never read as "not pwned"
             if n > 0:  # count 0 == padding
-                return self._res(PasswordCheckOutcome.PWNED, n)
-        return self._res(PasswordCheckOutcome.NOT_FOUND)
+                out[cand.upper()] = n
+        return out
+
+    def check_sha1(self, sha1: str) -> PasswordCheckResult:
+        if not isinstance(sha1, str) or not _SHA1_RE.match(sha1):
+            return self._res(PasswordCheckOutcome.ERROR, detail="invalid SHA-1 hash")
+        sha1 = sha1.upper()
+        found = self.fetch_range(sha1[:5])
+        if found is None:
+            return self._res(PasswordCheckOutcome.ERROR, detail="range lookup failed")
+        n = found.get(sha1[5:], 0)
+        return self._res(PasswordCheckOutcome.PWNED, n) if n else self._res(PasswordCheckOutcome.NOT_FOUND)
 
     def check_password(self, password: str) -> PasswordCheckResult:
         return self.check_sha1(sha1_hex(password))

@@ -864,3 +864,11 @@ Stop at every milestone gate and wait for owner approval before proceeding to th
 **Tests:** backend 275 passed, 0 skipped (real Redis and real PostgreSQL); frontend 24 passed, lint, tsc and build clean; live run through Next proxy on Postgres + Redis.
 **Next milestone (not started):** Milestone 10 — Plans and optional sandbox billing
 
+### Authentication gaps pass (2026-12-21, before M10)
+**Status:** complete except live SendGrid verification (needs a key); details in `docs/security.md`, `docs/deployment-proxy.md`
+**Delivered:** breached-password screening (k-anonymity, Redis prefix cache with write budget, fail open) at register, confirm, reset and change; account-mail delivery wrapper (retries, safe logging, health, click tracking off) and `dev_tools mail-check`; production proxy audit with exact nginx config verified against real nginx + real API, and real-uvicorn regression tests; Redis reliability (1 s timeouts without retries, rate-limited outage logs, recovery log, startup checks, richer `/ready` with unsafe-production-config detection), fail-closed throttle preserved.
+**Found by testing:** redis-py default retries made a dead Redis cost ~10 s per login; alembic `fileConfig` disabled app loggers; test expectation "no Redis = ready" updated because sign-in now needs Redis.
+**Tests:** backend 331 passed, 0 skipped (real Redis and PostgreSQL); frontend 27 passed, lint and tsc clean. Real Pwned Passwords service called once to verify the integration.
+**Not verified:** live SendGrid delivery; proxies other than nginx.
+**Next milestone (not started):** Milestone 10 — Plans and optional sandbox billing
+

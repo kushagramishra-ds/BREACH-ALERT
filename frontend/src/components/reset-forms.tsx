@@ -63,14 +63,15 @@ export function ResetPasswordForm() {
   const [pw, setPw] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [ok, setOk] = useState(false);
+  const [linkDead, setLinkDead] = useState(false);
   const [busy, setBusy] = useState(false);
 
   async function submit(e: React.FormEvent) {
-    e.preventDefault(); setError(null);
+    e.preventDefault(); setError(null); setLinkDead(false);
     if (pw.length < 12) return setError("Use a password of at least 12 characters.");
     setBusy(true);
     try { await api("/auth/password-reset/confirm", { method: "POST", body: { token, new_password: pw } }); setOk(true); }
-    catch (err) { setError(errorText(err)); }
+    catch (err) { setError(errorText(err)); setLinkDead(err instanceof ApiError && err.status === 400); }  // other errors (e.g. breached password): the link still works
     setBusy(false);
   }
 
@@ -80,7 +81,7 @@ export function ResetPasswordForm() {
         : !token ? <Alert variant="destructive" role="alert"><AlertDescription>This reset link is incomplete. <Link className="underline" href="/forgot-password">Request a new one</Link>.</AlertDescription></Alert>
         : (
           <form onSubmit={submit} className="space-y-4">
-            {error && <Alert variant="destructive" role="alert"><AlertDescription>{error} <Link className="underline" href="/forgot-password">Request a new link</Link></AlertDescription></Alert>}
+            {error && <Alert variant="destructive" role="alert"><AlertDescription>{error}{linkDead && <> <Link className="underline" href="/forgot-password">Request a new link</Link></>}</AlertDescription></Alert>}
             <div className="space-y-2"><Label htmlFor="pw">New password</Label><Input id="pw" type="password" required autoComplete="new-password" value={pw} onChange={(e) => setPw(e.target.value)} /><p className="text-xs text-muted-foreground">At least 12 characters.</p></div>
             <Button type="submit" className="w-full" disabled={busy}>{busy ? "Please wait…" : "Change password"}</Button>
           </form>

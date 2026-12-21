@@ -356,11 +356,18 @@ def test_ready_without_redis_configured_stays_ready(monkeypatch):
 
     # An empty env var overrides any local .env, so this test is independent of the dev setup.
     monkeypatch.setenv("BREACHALERT_REDIS_URL", "")
+    monkeypatch.setenv("BREACHALERT_THROTTLE_BACKEND", "database")   # explicit local opt-in: no Redis needed for sign-in
     config.get_settings.cache_clear()
     try:
         with TestClient(create_app()) as c:
             body = c.get("/ready").json()
             assert body["status"] == "ready" and body["redis"] == "not_configured"
+        # With the default Redis throttle and no Redis, sign-in is refused (fail closed), so the service is NOT ready.
+        monkeypatch.setenv("BREACHALERT_THROTTLE_BACKEND", "redis")
+        config.get_settings.cache_clear()
+        with TestClient(create_app()) as c:
+            r = c.get("/ready")
+            assert r.status_code == 503 and "redis_url_missing_for_auth_throttle" in r.json()["problems"]
     finally:
         config.get_settings.cache_clear()
 

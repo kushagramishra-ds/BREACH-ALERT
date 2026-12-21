@@ -38,6 +38,8 @@ def _classify(status: int) -> SendResult:
         return SendResult(ok=True)
     if status == 429 or status >= 500:
         return SendResult(ok=False, retryable=True, error=f"provider status {status}")
+    if status in (401, 403):  # bad/unauthorised key or unverified sender: an operator must fix configuration
+        return SendResult(ok=False, retryable=False, error=f"provider rejected credentials or sender ({status})")
     return SendResult(ok=False, retryable=False, error=f"provider rejected request ({status})")
 
 
@@ -75,6 +77,9 @@ class SendGridSender(_HttpSender):
                 "from": {"email": self._from},
                 "subject": m.subject,
                 "content": [{"type": "text/plain", "value": m.body}],
+                # Links carry single-use tokens: never route them through SendGrid's click-tracking redirector.
+                "tracking_settings": {"click_tracking": {"enable": False, "enable_text": False},
+                                      "open_tracking": {"enable": False}},
             },
         )
 

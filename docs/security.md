@@ -31,33 +31,50 @@ A stranger can only lock their own address-and-IP pair, so they cannot lock out 
 ## PostgreSQL verification (PostgreSQL 16, real container, `BREACHALERT_TEST_POSTGRES_URL`, scratch DB named `*_test`)
 Migrations 0001-0005 apply cleanly; full downgrade to base and back; 0005 backfill and downgrade keep data; a mid-migration failure rolls back completely (transactional DDL: no half-applied columns, version unchanged) and a re-run recovers; auth flows pass on Postgres (found and fixed: a model/migration enum drift; throttle keys are within varchar(128)). Remaining harmless drift: two redundant UNIQUE constraints from 0001 beside the unique indexes. Run: `BREACHALERT_TEST_POSTGRES_URL=postgresql+psycopg://user:pw@host/breachalert_test pytest backend/tests/test_migrations_postgres.py`.
 
-## Breached-password checking: review and recommendation (not implemented in this pass)
-`PwnedPasswordsClient` already does the right thing: only the 5-char SHA-1 prefix leaves, `Add-Padding: true`, errors never read as "safe", no redirects. Recommended wiring:
-1. **Server side**, at register-confirm, password reset and password change (not at login). The password already reaches the server over TLS for Argon2, so a server check adds no exposure; a browser-side check would be advisory only. Hash in memory, send the prefix, never log the prefix, hash or count.
-2. **Reject on any hit** with a generic message ("this password appears in known breaches, choose another"); no count shown. Keep the 12-character minimum.
-3. **Fail open** on timeout/error (2-3 s timeout, not 10): a third-party outage must not block sign-up or account recovery. Log the outcome class only, and alert on sustained errors.
-4. Cache the *range response* in Redis by prefix (about 24 h): fewer outbound calls and fewer disclosures. Keep it separate from the HIBP email lookup (different consent, different data) and mention it in the privacy notice.
-5. Tests: mocked transport for hit / miss / error / padding rows, plus endpoint tests proving the plaintext password and full hash never appear in outbound requests or logs.
+## Breached-password protection (implemented)
+Pwned Passwords range API (k-anonymity), server side, at registration, email confirmation (where the password is actually set), password reset and password change. Not at login, so existing users are never locked out by a new breach.
+- Only the 5-character SHA-1 prefix leaves the process (`Add-Padding: true`, HTTPS, no cookies). The plaintext, the full hash and the suffix are never sent, logged, audited or stored (tested at the HTTP layer and in logs).
+- A hit is rejected with `422 password-compromised` and a fixed message (no count). The answer depends only on the password, so it reveals nothing about accounts. Checks run before the mail quota and before a one-time link is consumed, so a rejected password costs the user nothing and the link survives a retry.
+- **Fails open** on timeout, 5xx or malformed answers (3 s timeout); logged by class only; errors are never cached and never read as "safe".
+- Range responses are cached in Redis by prefix (compressed, count > 0 rows only, TTL 6 h) with an hourly write budget (5000), because Redis runs `noeviction` and also holds the job queue: random submissions cannot grow it without bound. A Redis problem skips the cache and still checks live.
+- Verified live against the real service (2026-12-21): a known-bad password was rejected and a random one passed; only `/range/<5 hex>` was requested. Settings: `BREACHALERT_PWNED_PASSWORDS_ENABLED` (default true), `..._TIMEOUT_SECONDS`, `..._CACHE_TTL_SECONDS`.
+- Known limits: the check endpoints can be used to query HIBP through us (public data, cached, IP limits apply to failures only); the screen does not check similarity to the email or common patterns.
+
+## Account mail (SendGrid)
+Registration confirmation, "you already have an account", reset link and "password changed" notice go through `notifications/auth_mail.py`: up to 3 attempts for transient errors (429/5xx/timeouts/network), no retry for 401/403/other 4xx, outcome logged as a fixed reason string (kind of mail only: never address, link, token, body or key), and a health counter (`/ready` -> `email`). A mail failure never changes the HTTP answer (so it cannot be used to probe accounts). Requests disable SendGrid click and open tracking so single-use links are not routed through a redirector. A 401/403 is logged as "rejected credentials or sender": check the key's Mail Send permission and that `BREACHALERT_EMAIL_FROM` is a verified single sender or authenticated domain.
+`build_senders` refuses `sendgrid` without a key and never falls back to mock; `/ready` returns 503 in production with the mock provider.
+**Status: verified against a mocked transport only** (request shape, links that actually confirm/reset, retries, failures, secret hygiene). **Live delivery is NOT verified**: no SendGrid key is configured here. To verify: set `BREACHALERT_EMAIL_PROVIDER=sendgrid`, `BREACHALERT_SENDGRID_API_KEY`, `BREACHALERT_EMAIL_FROM`, run `python -m backend.app.dev_tools mail-check you@your-domain` (prints only accepted/not accepted), confirm the message arrives (and check spam), then register, confirm and reset with a real mailbox. Acceptance by SendGrid (HTTP 202) is not delivery: also watch SendGrid's Activity feed for bounces and set up domain authentication (SPF/DKIM/DMARC).
+
+## Redis reliability
+- Throttling still **fails closed** (503 on every auth endpoint) with no fallback store; tests assert nothing is counted in the database during an outage.
+- The auth Redis client has 1 s timeouts and **no retries** (redis-py's default retries made a dead Redis cost about 10 s per login on Windows).
+- Operator visibility: outage logged once per 30 s with the exception class only (never the URL, which holds the password), recovery logged; boot-time line for reachable/unreachable Redis, production with the database throttle, and production with the mock mailer.
+- `/ready`: 503 if Redis is unreachable, or in production with a non-Redis throttle or mock email, or with the Redis throttle but no Redis URL. Also reports `redis_latency_ms`, `redis_persistence` (AOF/RDB write error), `redis_memory` (when `maxmemory` is set), `throttle` health and `email` health. Alert on `status != ready`, `redis_persistence == error` and `throttle.status == unavailable`.
+- Still open: no Redis HA/replication; health is process-local (each API instance reports its own).
+
+## Proxy and client IP
+See [deployment-proxy.md](deployment-proxy.md): exact nginx configuration, the four rules, and what was verified (real nginx in Docker, real uvicorn processes).
 
 ## Frontend tests
 `npm test` (Vitest + Testing Library, `fetch` mocked): API client (CSRF header, errors), registration (generic result, no sign-in), login (safe `next=`, unconfirmed flow), email confirmation (no auto-submit, password required), password reset, app-shell session handling (401 redirect, sign-out always leaves). They do not exercise a real browser or backend; live checks were run separately.
 
-## Remaining issues
+## Remaining issues (2026-12-21)
 **BLOCKER (before public launch)**
-- Real email delivery (SendGrid) is unverified; sign-up and password reset depend on it.
-- Production reverse proxy and `TRUSTED_PROXY_HOPS` must be configured and verified together (see above) before launch.
+- Live SendGrid delivery not verified (needs your key and a verified sender; steps above). Sign-up and password reset depend on it.
+- Production proxy configured per [deployment-proxy.md](deployment-proxy.md) must be tried on the real deployment (the nginx config was verified locally only; other proxies/CDNs were not).
 **HIGH**
-- Breached-password checking not yet wired in (recommendation above).
-- Redis outage blocks all sign-in (fail closed, by design); needs monitoring and a Redis HA plan before launch.
+- No Redis high availability: a Redis outage refuses all sign-in (by design). Needs a managed/replicated Redis and alerting on `/ready`.
 **MEDIUM**
 - Audit retention purge is not scheduled; no alerting on audit events.
+- Redis and email health are per-process; no central metrics/alerting pipeline yet.
 - Distributed guessing can still cause a bounded 5-minute lock on a targeted account.
 - Small residual timing/size differences between new and existing registrations beyond the Argon2 equalisation.
 - Argon2 parameters are defaults, not tuned.
 - Dev-only token echo distinguishes new from existing addresses while the mock mailer is on.
-- No automated browser (end-to-end) tests in the repo; frontend tests mock the API.
-- Redundant UNIQUE constraints from 0001 on Postgres; live HIBP/Twilio unverified; no phone verification.
+- Breached-password check does not test similarity to the email/username; checking endpoints are a (cached, public-data) HIBP proxy.
+- No browser end-to-end tests in the repo; frontend tests mock the API.
+- Redundant UNIQUE constraints from migration 0001 on Postgres; live HIBP email lookup and Twilio unverified; no phone verification.
 **DEFERRED (scheduled or excluded by decision)**
 - CSP/HSTS/security headers and real HTTPS cookie verification (M11).
-- MFA, session/device list UI (excluded from this pass).
+- MFA, session/device list UI.
 - Billing (M10); Dockerfiles and deployment (M12).

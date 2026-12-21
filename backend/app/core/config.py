@@ -42,6 +42,9 @@ class Settings(BaseSettings):
     hibp_timeout_seconds: float = Field(default=10.0, gt=0, le=60)
     hibp_default_retry_after_seconds: int = Field(default=60, ge=1, le=3600)
     pwned_passwords_base_url: str = "https://api.pwnedpasswords.com"
+    pwned_passwords_enabled: bool = True   # reject breached passwords at sign-up, reset and change (fails open)
+    pwned_passwords_timeout_seconds: float = Field(default=3.0, gt=0, le=10)
+    pwned_passwords_cache_ttl_seconds: int = Field(default=21600, ge=60)
 
     # --- Milestone 7: cache, queue, scheduler (all optional; redis_url enables them) ---
     cache_ttl_seconds: int = Field(default=3600, ge=1)  # keep below the scheduler interval
