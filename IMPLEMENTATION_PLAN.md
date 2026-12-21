@@ -4,7 +4,7 @@
 **Execution environment:** Antigravity IDE, local Windows development workstation  
 **Primary specification:** Supplied BreachAlert student resource pack  
 **Delivery approach:** Modular monolith, milestone-based, test-first where practical  
-**Status:** Milestone 5 complete — provider abstraction and mock provider implemented
+**Status:** Milestone 9 complete (DB-backed API + frontend; mock/simulated provider)
 
 ---
 
@@ -799,3 +799,115 @@ Stop at every milestone gate and wait for owner approval before proceeding to th
 **Open issues or decisions needed:** Git author identity not configured, so no commit exists yet; OQ-02 (HIBP direct vs k-anonymity) due in M6; mock API routes still use the M3 in-memory scan path (switch to `run_scan` alongside M7 queue work)  
 **Next milestone (not started):** Milestone 6 — HIBP live adapter
 
+### Milestone 6 — HIBP live adapter (2026-12-20)
+**Status:** complete, verified against mocked HTTP only (no HIBP key or subscription yet)  
+**Source requirements addressed:** OQ-02 resolved (direct email lookup, opt-in, disclosed; k-anonymity not used for email), HIBP 400/401/403/404/429/503 + Retry-After handling, server-only key/User-Agent, attribution text, Pwned Passwords k-anonymity  
+**Files inspected/changed:** Created `backend/app/providers/{hibp,pwned_passwords,disclosure}.py`, `backend/tests/providers/test_hibp.py`; changed `providers/{base,mock,__init__}.py`, `services/monitoring.py`, `core/{config,logging}.py`, `.env.example`, `docs/provider-integration.md`  
+**Implementation summary:** HIBP v3 docs re-read 2026-12-20 and recorded in `docs/provider-integration.md`. `HibpProvider` with injectable httpx client, bounded timeout, no redirects, defensive content-type/JSON parsing, Retry-After as seconds or date (clamped). New `consent_required` outcome and `consent_to_share_email` request flag (default off; no HTTP call without it). `simulated` flag on results separates mocked from real data. `PwnedPasswordsClient` sends only a 5-char SHA-1 prefix, uses padding, discards count-0 rows  
+**Tests run:** `python -m pytest -q` — 133 passed (32 new)  
+**Security/privacy review:** Found and fixed a leak: httpx INFO logs print the request URL, which contains the email; those loggers are now held at WARNING (tested). Key and email absent from repr, details and logs (tested). Passwords never stored or logged. No real network calls were made  
+**Open issues or decisions needed:** No live verification possible until a key exists (HIBP documents a test key for `hibp-integration-tests.com`); UI opt-in toggle, disclosure and attribution display belong to M9; consent needs to be stored per user (field/migration) when the API wires `run_scan`; HIBP RPM limits per plan are not published on the API page, so the M7 queue rate must come from the subscription status endpoint  
+**Next milestone (not started):** Milestone 7 — Redis cache, rate-limited queue and scheduler
+
+### Milestone 7 — Redis cache, rate-limited queue and scheduler (2026-12-20)
+**Status:** complete — verified on real Redis 7.4 in Docker (2026-12-20, after Docker Desktop + WSL2 install)  
+**Source requirements addressed:** Redis cache, bounded rate-limited queue, daily Family-only scheduler (OQ-01), bounded retries with backoff, restart safety, health checks, env configuration  
+**Files inspected/changed:** Created `docker-compose.yml`, `requirements-dev.txt`, `backend/app/jobs/{redis_client,cache,job_queue,rate_limit,handler,worker,scheduler,runner}.py`, `backend/app/services/scan_jobs.py`, `backend/tests/jobs/`, `docs/redis-queue.md`; changed `backend/app/main.py` (`/ready` pings Redis when configured), `core/config.py`, `providers/{mock,hibp}.py` (providers declare `simulated`), `.env.example`, `requirements.txt`  
+**Implementation summary:** Redis 7 in Compose (localhost-only, password, AOF, noeviction, healthcheck). Reliable at-least-once queue with leases, delayed set, dead-letter list and per-watch dedupe; payloads hold ids only. Sliding-window limiter shared across workers plus provider pause on 429/401/403. Worker decision table (ack / defer / backoff-retry / dead-letter / drop). Scheduler with per-day Redis guard and catch-up after restart. Cache keyed by HMAC digest, successes only, simulated and real separated. Runner with graceful shutdown that survives Redis outages  
+**Tests run:** `python -m pytest -q` — 173 passed, 36 skipped (the `[real]` Redis variants, skipped with an explicit reason until `BREACHALERT_TEST_REDIS_URL` is set)  
+**Security/privacy review:** Redis bound to 127.0.0.1 with required password (compose refuses to start without one); no email in keys, payloads, dead letters or logs (tested); handler exceptions log only the class name; cache never stores failures; mocked data cannot be served as real. Found and fixed: cache get/put could disagree on the simulated flag; providers now declare it  
+**Open issues or decisions needed:** Install Docker (steps in `docs/redis-queue.md`) and run the real-Redis tests; per-user HIBP consent storage; wire `on_result` and API scan endpoints to the queue (M8); set `PROVIDER_RPM` from the real HIBP plan; no Dockerfile for the API/worker yet (M12)  
+**Next milestone (not started):** Milestone 8 — Notifications and actionable recommendations
+
+**Real-Redis verification (2026-12-20):**
+- Compose Redis healthy; password enforced (no-password connection rejected); AOF on, `noeviction`.
+- `python -m pytest -q`: 211 passed, 0 skipped. All 38 `[real]` variants pass (the 36 originally skipped plus 2 added during verification).
+- Queue survives `docker compose restart redis` and a hard `kill`: ready, delayed and in-flight jobs plus dedupe keys intact.
+- Worker process against real Redis and a real database: scheduler queued only verified Family watches, daily guard blocked a rerun, jobs processed, cache populated with no email in keys/values, manual rescans served from cache without using a rate-limit slot, heartbeat present.
+- Bugs found and fixed during verification: (1) the worker process crashed if the scheduler's DB query failed (now logged and survived, tested); (2) a test depended on the developer's `.env` (now isolated); (3) `localhost` added about 2 s per connection on Windows (docs and `.env.example` now use `127.0.0.1`).
+
+**Final live verification (2026-12-20, no fakeredis or mocks):** API (uvicorn), worker process and Redis in Compose.
+- `/ready` with Redis up: 200 `redis: ok, worker: alive`. Redis stopped: 503 `redis: unavailable`, while `/health` stayed 200 and the API and worker kept running. Redis restarted: back to 200 within ~1 s, cache data intact.
+- Worker with the scheduler's DB query failing (users table dropped, watches intact): 24 scheduler errors logged by class name only, worker never stopped, jobs processed before, during and after the Redis outage.
+- Full suite on real Redis: 211 passed, 0 skipped.
+- Credentials: password absent from API, worker and Redis logs, `/ready` output, tracked files and all Git history; `.env` ignored and untracked; `.env.example` placeholders only; Redis bound to 127.0.0.1 and rejects unauthenticated clients.
+- Hardening from this pass: the Redis password was passed as a command-line argument (visible via `docker inspect`/`docker top`); `docker-compose.yml` now reads it from the environment. Queued data survived the container recreate.
+- Remaining note: the password is still in the container's environment (standard for the official image and visible to anyone with Docker access on this machine); use Docker secrets or a managed Redis in deployment (M12). There is no API Dockerfile yet, so the API and worker run as local processes against Compose Redis (M12).
+
+### Milestone 8 — Notifications and actionable recommendations (2026-12-20)
+**Status:** complete with mock delivery; real SendGrid/Twilio adapters covered by mocked-HTTP tests only  
+**Files:** `backend/app/notifications/{base,senders,templates,outbox}.py`, `services/{recommendations,scan_results}.py`, `db/models.py` (NotificationDelivery, `users.phone_encrypted`), `migrations/versions/0002_*`, `jobs/runner.py` (persist results + dispatch), `core/config.py`, `api/routes.py` (mock scan returns recommendations), `docs/notifications.md`, tests in `backend/tests/notifications/` and `backend/tests/jobs/test_m8_flow.py`  
+**Tests:** 238 passed, 0 skipped (real Redis); 27 new  
+**Security/privacy:** no addresses/phones/keys in logs, errors or DB error fields (tested); masked watched address in messages; real providers require credentials (no silent mock fallback); found and fixed naive/aware datetime mix when aggregating delivery state on SQLite  
+**Open:** phone number entry + verification flow; DB-backed notification API; live provider verification; deliveries run inside the worker loop (dedicated process later)  
+**Next milestone (not started):** Milestone 9 — Frontend application
+
+### Milestone 9 — DB-backed API and frontend (2026-12-20)
+**Status:** complete
+**Backend:** mock routes replaced by database-backed `/api/v1` (account, plan, watches, verification, scans via queue, exposures, notifications, dashboard summary, HIBP consent). Signed HttpOnly session cookie + double-submit CSRF; every query scoped to the user (others get 404). Per-user `hibp_consent_at` (migration 0003) now drives the worker's `consent_to_share_email`, closing the M6/M7 open item. 18 new API tests; live HTTP run against real uvicorn + worker + Redis: 17/17 checks, no 500s, no emails or tokens in logs.
+**Security fixes found along the way:** `BREACHALERT_ENCRYPTION_KEY` silently fell back to a key committed in source (now fails closed outside pytest); keys/`.env` were read at import time (now per call / at entry points); in-memory SQLite gave each thread its own DB (shared connection); naive/aware datetime comparison in verification tokens on SQLite.
+**Frontend:** Next.js 16 + TypeScript + Tailwind + shadcn/ui + Recharts; pages for auth, dashboard, watches, exposures, settings, verify. Simulated data always labelled; HIBP attribution on real data and in the footer; opt-in with explicit acknowledgement. `docs/frontend.md`.
+**Tests:** backend 242 passed, 0 skipped (real Redis). Frontend lint and build clean. 16 browser checks on Edge (Playwright-core, outside repo) pass; screenshots reviewed at desktop and mobile. Browser testing found 3 real bugs: stale 401 state after login (Next keeps routes mounted), Tailwind not compiled after a config rewrite, serif fallback font.
+**Open:** no automated frontend/browser tests in the repo; no phone entry/verification (SMS has no recipients); no password reset or login throttling; logout is cookie-clearing only (12 h token TTL); live HIBP/SendGrid/Twilio unverified (no credentials); Postgres path and migrations 0002/0003 not run on a real Postgres; API/worker/web have no Dockerfiles yet (M12).
+**Next milestone (not started):** Milestone 10 — Plans and optional sandbox billing
+
+### Auth hardening (2026-12-20, between M9 and M10)
+**Status:** complete — details and remaining gaps in `docs/security.md`
+**Delivered:** DB-backed revocable sessions (digest-only, idle + absolute expiry), logout/logout-all/password change revoke immediately, login throttling with escalating lockouts (account + IP), single-use time-limited password reset (digest-only), cookie hardening (`__Host-`/Secure in prod, HttpOnly, SameSite=Lax), trusted-proxy-aware client IP, account deletion now also purges sessions, reset tokens and deliveries. Migration 0004. Frontend: forgot/reset pages, change password, sign out everywhere.
+**Tests:** 240 passed, 0 skipped (real Redis); ~40 new auth tests (expiry, token reuse, logout with copied cookie, rate limits, spoofed XF). Live via Next proxy: logout invalidates copied cookie, 6th bad login 429 + Retry-After, lock blocks correct password, other users unaffected, reset single-use, no passwords/tokens in logs. Frontend lint and build clean.
+**Next milestone (not started):** Milestone 10 — Plans and optional sandbox billing
+
+### Security review pass (2026-12-20, before M10)
+**Status:** complete; details, thresholds and the BLOCKER/HIGH/MEDIUM/DEFERRED list in `docs/security.md`
+**Delivered:** generic registration (no enumeration); email verification (single-use, 24 h, digest-only) with password set at confirmation (closes pre-hijacking); atomic Redis throttling (Lua) with per-(account, IP) lockouts so strangers cannot lock owners out, fail-closed; audit trail (`audit_events`, migration 0005); migrations 0001-0005 verified on real PostgreSQL 16 incl. rollback, mid-migration failure and recovery; 24 frontend tests (Vitest); breached-password recommendation (not implemented).
+**Found by live testing:** uvicorn proxy headers let a client-supplied X-Forwarded-For replace its IP (fixed: `python -m backend.app.asgi`, tested); Next dev rewrite forwards a client XFF unchanged (dev hops stay 0); model/migration enum drift; app-shell sign-out got stuck when the session had already expired.
+**Tests:** backend 275 passed, 0 skipped (real Redis and real PostgreSQL); frontend 24 passed, lint, tsc and build clean; live run through Next proxy on Postgres + Redis.
+**Next milestone (not started):** Milestone 10 — Plans and optional sandbox billing
+
+### Authentication gaps pass (2026-12-21, before M10)
+**Status:** complete except live SendGrid verification (needs a key); details in `docs/security.md`, `docs/deployment-proxy.md`
+**Delivered:** breached-password screening (k-anonymity, Redis prefix cache with write budget, fail open) at register, confirm, reset and change; account-mail delivery wrapper (retries, safe logging, health, click tracking off) and `dev_tools mail-check`; production proxy audit with exact nginx config verified against real nginx + real API, and real-uvicorn regression tests; Redis reliability (1 s timeouts without retries, rate-limited outage logs, recovery log, startup checks, richer `/ready` with unsafe-production-config detection), fail-closed throttle preserved.
+**Found by testing:** redis-py default retries made a dead Redis cost ~10 s per login; alembic `fileConfig` disabled app loggers; test expectation "no Redis = ready" updated because sign-in now needs Redis.
+**Tests:** backend 331 passed, 0 skipped (real Redis and PostgreSQL); frontend 27 passed, lint and tsc clean. Real Pwned Passwords service called once to verify the integration.
+**Not verified:** live SendGrid delivery; proxies other than nginx.
+**Next milestone (not started):** Milestone 10 — Plans and optional sandbox billing
+
+### Email provider change: SendGrid -> Brevo (2026-12-21, before M10)
+**Status:** implemented and tested against mocked HTTP; live delivery NOT verified (no key); details and setup in `docs/security.md`
+**Delivered:** `BrevoSender` (transactional API, `api-key` header, fixed host), SendGrid adapter and settings removed, `mail-check` updated, existing retry/health/log-safety wrapper unchanged, `/ready` recognises Brevo (key present, non-placeholder sender, tracking-review attestation in production).
+**Finding:** Brevo's API has no per-message way to disable click tracking or link rewriting; enforced instead by an operator attestation gate plus best-effort adapter behaviour (plain-text URLs, tracking consent false). Residual risk documented.
+**Tests:** backend 349 passed, 0 skipped (real Redis and PostgreSQL).
+**Next milestone (not started):** Milestone 10 — Plans and optional sandbox billing
+
+### Brevo integration verification (2026-12-22, before M10)
+**Status:** audited and hardened; live delivery NOT verified (no credentials; the owner performs the manual tests in `docs/security.md`)
+**Fixed:** tracking "reviewed" boolean replaced by a recorded, expiring, evidence-checked decision (readiness cannot be satisfied by one flag); message idempotency keys no longer embed `token[:8]`/user id (visible in `repr`); readiness now checks `frontend_url` (public https), sender format, decision date/expiry/evidence/token TTLs; `Referrer-Policy: no-referrer` + `no-store` on token pages; urllib3/hpack/h2 loggers silenced.
+**Tests:** backend 401 passed, 0 skipped (real Redis and PostgreSQL); new: readiness policy (41), log hygiene incl. real-server output and a mutation check (9), retry schedule/permanent failures (9). Frontend build verified for headers.
+**Next milestone (not started):** Milestone 10 — Plans and optional sandbox billing
+
+
+### Final completion phase: hardening, E2E, M10-M12, audit (2026-12-22)
+**Done and verified (what was actually run):**
+- Backend: **452 tests passed, 0 skipped** against real Redis 7 and real PostgreSQL 16 (throwaway container). Frontend: tsc, eslint, 27 Vitest tests, `next build` clean; `npm audit` 0 vulnerabilities (frontend runtime + e2e). **Playwright E2E: 17 passed** in Edge against the real stack (migrated DB -> API -> Next production build), once with DB throttling and once with real Redis throttling.
+- Phase 1: Argon2 config/benchmark/rehash/concurrency cap; Redis-locked maintenance job (audit retention, dead sessions/tokens/throttle rows/phone codes); password-contains-identity rule; API security headers on every response + HSTS (production) + docs disabled in production + no Server banner; frontend CSP/HSTS/nosniff/frame headers; HTTPS cookie flags verified over real TLS (self-signed); nginx query-string-safe log format verified in a real container (token appeared 0 times); migration 0006 (redundant constraints dropped); phone verification (SMS only to a confirmed number).
+- Phase 2: E2E for registration, verification, login/logout, reset, session expiry (idle/absolute), lockout, rate limiting per client, copied-cookie replay, CSRF, open redirect, headers, CSP-violation watch on every page, error handling.
+- M10 (sandbox only): provider abstraction (mock simulator; Stripe TEST mode via httpx, live keys refused), signed webhooks (HMAC + timestamp tolerance + size limit), event-id idempotency, session binding (only checkouts we issued to that user), duplicate-subscription prevention, out-of-order protection, plan changes only from verified events, downgrade keeps data, cancel-on-account-delete, UI + E2E. Migration 0007.
+- M11/M12: security docs, production Dockerfiles (non-root, read-only), `docker-compose.prod.yml` (own project name), nginx, `.env.production.example`, `docs/deployment.md`. The production stack was **built and run locally** (Postgres + Redis + migrate + API + worker + web + nginx, staging mode): login, scan through the worker, proxy header overwrite and lockout all worked.
+- Bugs found and fixed by the audit: `httpx` was a runtime dependency missing from `requirements.txt` (production image crashed on start); the image lacked the `starter/` package and fixtures the scan engine imports; nginx cached a stale upstream IP; authorization sweep added (every route private except an explicit allowlist).
+
+**Genuine production blockers / unverified (not claimed as done):**
+1. **Brevo live delivery** and the link-tracking decision: never exercised (no credentials). `/ready` blocks production until the decision is recorded.
+2. **Real HTTPS deployment**: TLS, HSTS preload-free setup and the proxy were tested locally only (self-signed cert, local nginx). No real domain/host was used.
+3. **Stripe**: only the mock simulator and request-shape tests with a mocked transport. Real Stripe test-mode checkout/webhook delivery is unverified, and **live payments are not supported by design**.
+4. **HIBP live lookups, Twilio SMS**: unverified (no keys). Breach data in this build is simulated unless an operator enables HIBP.
+5. **Frontend CSP keeps `script-src 'unsafe-inline'`** (Next inline bootstrap); nonce-based CSP not done.
+6. Redis is single-node (no HA); throttling fails closed if it is down. No automated Postgres backup is shipped (documented only).
+7. SMS pumping: a Family user can trigger 1 verification SMS/minute to any number; add a daily cap before enabling real SMS.
+8. Python dependencies were not vulnerability-scanned (`pip-audit` not installed). Load/performance testing was not done.
+
+### Stabilization and release audit (2026-12-22)
+- Repo: clean tree, no real secrets tracked (only fake test keys), `.env`/`*.db`/`backups/` ignored.
+- Fixed: daily SMS caps; proxy healthcheck (was probing a 401 endpoint -> permanently unhealthy); proxy bound to 127.0.0.1 by default; pids limits/no-new-privileges everywhere; Redis-outage circuit breaker; backup/restore scripts (drilled).
+- Not fixed (evidence-based): CSP `unsafe-inline` (tried, breaks the app). Python deps unpinned.
+- Results: backend 455 passed (real Redis + PG16), frontend 27 + tsc + eslint + build clean, E2E 17 passed, production stack rebuilt and run locally.
+- Local load (127.0.0.1 via nginx, bounded): /health p50 6.7 ms, authed DB read p50 43 ms (~230 rps), login with Argon2 p50 356 ms (~20 rps, c=8), 401 path 826 rps; Redis ~12-15k ops/s sequential, 171k pipelined; Postgres pgbench select-only 53.8k tps, read-write 1.7k tps; worker scan recorded in 0.6-1.0 s. One Windows laptop in Docker Desktop: indicative only.

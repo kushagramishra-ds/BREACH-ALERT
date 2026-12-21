@@ -12,3 +12,8 @@ node_modules/
 dist/
 .coverage
 htmlcov/
+.next/
+out/
+*.tsbuildinfo
+next-env.d.ts
+backups/

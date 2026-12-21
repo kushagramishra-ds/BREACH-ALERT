@@ -33,7 +33,13 @@ def create_engine_from_env(echo: bool = False):
     if url.startswith("sqlite"):
         # check_same_thread=False lets FastAPI use the connection across threads
         connect_args["check_same_thread"] = False
-    return create_engine(url, echo=echo, connect_args=connect_args)
+    kwargs: dict = {}
+    if url in ("sqlite://", "sqlite:///:memory:"):
+        # One shared connection, otherwise every thread would see its own empty in-memory DB.
+        from sqlalchemy.pool import StaticPool
+
+        kwargs["poolclass"] = StaticPool
+    return create_engine(url, echo=echo, connect_args=connect_args, **kwargs)
 
 
 _engine = None

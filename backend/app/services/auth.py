@@ -15,7 +15,7 @@ from typing import Optional
 from sqlalchemy.orm import Session
 
 from backend.app.db.models import User
-from backend.app.core.security import hash_password, verify_password, hash_token, email_digest, encrypt_email
+from backend.app.core.security import password_needs_rehash, hash_password, verify_password, hash_token, email_digest, encrypt_email
 
 
 class AuthResult:
@@ -45,7 +45,8 @@ def register(db: Session, email: str, password: str, plan: str = "free") -> Auth
     # Check for existing account with same digest
     existing = db.query(User).filter(User.email_digest == digest).first()
     if existing:
-        return AuthResult(success=False, error="email_already_registered")
+        hash_password(password)  # same Argon2 work as a real signup: response time does not reveal the account
+        return AuthResult(success=False, user=existing, error="email_already_registered")
 
     encrypted_email = encrypt_email(email.lower())
     pw_hash = hash_password(password)
@@ -63,15 +64,23 @@ def register(db: Session, email: str, password: str, plan: str = "free") -> Auth
     return AuthResult(success=True, user=user)
 
 
+_DUMMY_HASH = hash_password(secrets.token_hex(16))
+
+
 def login(db: Session, email: str, password: str) -> AuthResult:
     """Validate credentials and return user + auth token."""
     digest = email_digest(email)
     user = db.query(User).filter(User.email_digest == digest).first()
     if not user:
+        verify_password(password, _DUMMY_HASH)  # same work as a real check: no timing difference
         return AuthResult(success=False, error="credentials_invalid")
 
     if not verify_password(password, user.password_hash):
         return AuthResult(success=False, error="credentials_invalid")
+
+    if password_needs_rehash(user.password_hash):  # parameters were raised since this hash was made: upgrade it now
+        user.password_hash = hash_password(password)
+        db.commit()
 
     # In M4 we issue a deterministic "session token" (opaque string).
     # M5+ would use signed HTTP-only cookies.

@@ -19,7 +19,7 @@ db_url = os.environ.get("BREACHALERT_DATABASE_URL", "sqlite:///:memory:")
 config.set_main_option("sqlalchemy.url", db_url)
 
 if config.config_file_name is not None:
-    fileConfig(config.config_file_name)
+    fileConfig(config.config_file_name, disable_existing_loggers=False)  # running migrations must not silence app loggers
 
 target_metadata = None
 

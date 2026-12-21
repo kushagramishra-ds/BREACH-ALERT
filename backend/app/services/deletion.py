@@ -15,13 +15,21 @@ from __future__ import annotations
 from sqlalchemy import delete
 from sqlalchemy.orm import Session
 
+from backend.app.services import audit
+
 from backend.app.db.models import (
     WatchedEmail,
     VerificationToken,
     Exposure,
     Scan,
     Notification,
+    NotificationDelivery,
+    AuthSession,
+    PasswordResetToken,
+    EmailVerificationToken,
     User,
+    Subscription,
+    CheckoutSession,
 )
 
 
@@ -58,6 +66,16 @@ def delete_account(db: Session, user_id: str) -> bool:
     db.execute(delete(Scan).where(Scan.watch_id.in_(
         db.query(WatchedEmail.id).filter(WatchedEmail.user_id == user_id)
     )))
+    db.execute(delete(NotificationDelivery).where(NotificationDelivery.notification_id.in_(
+        db.query(Notification.id).filter(Notification.watch_id.in_(
+            db.query(WatchedEmail.id).filter(WatchedEmail.user_id == user_id)))
+    )))
+    db.execute(delete(AuthSession).where(AuthSession.user_id == user_id))
+    db.execute(delete(Subscription).where(Subscription.user_id == user_id))
+    db.execute(delete(CheckoutSession).where(CheckoutSession.user_id == user_id))
+    db.execute(delete(PasswordResetToken).where(PasswordResetToken.user_id == user_id))
+    db.execute(delete(EmailVerificationToken).where(EmailVerificationToken.user_id == user_id))
+    audit.anonymise_user(db, user_id)
     db.execute(delete(Notification).where(Notification.watch_id.in_(
         db.query(WatchedEmail.id).filter(WatchedEmail.user_id == user_id)
     )))

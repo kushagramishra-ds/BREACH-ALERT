@@ -16,6 +16,7 @@ class ApiProblem(Exception):
         detail: str,
         error_type: str,
         errors: list[dict[str, Any]] | None = None,
+        headers: dict[str, str] | None = None,
     ) -> None:
         super().__init__(detail)
         self.status = status
@@ -23,6 +24,7 @@ class ApiProblem(Exception):
         self.detail = detail
         self.error_type = error_type
         self.errors = errors or []
+        self.headers = headers or {}
 
 
 def problem_response(request: Request, problem: ApiProblem) -> JSONResponse:
@@ -36,7 +38,7 @@ def problem_response(request: Request, problem: ApiProblem) -> JSONResponse:
     }
     if problem.errors:
         body["errors"] = problem.errors
-    return JSONResponse(status_code=problem.status, content=body)
+    return JSONResponse(status_code=problem.status, content=body, headers=problem.headers or None)
 
 
 def validation_problem(errors: list[dict[str, Any]]) -> ApiProblem:

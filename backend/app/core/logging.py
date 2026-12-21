@@ -42,7 +42,15 @@ class JsonFormatter(logging.Formatter):
         return json.dumps(payload, default=str)
 
 
+def silence_http_client_logs() -> None:
+    """httpx/httpcore log full request URLs at INFO/DEBUG. For HIBP lookups the URL
+    contains the user's email address, so these loggers must stay above INFO."""
+    for name in ("httpx", "httpcore", "urllib3", "hpack", "h2"):  # any HTTP stack may log URLs or headers at DEBUG
+        logging.getLogger(name).setLevel(logging.WARNING)
+
+
 def configure_logging(level: str = "INFO") -> None:
+    silence_http_client_logs()
     handler = logging.StreamHandler(sys.stdout)
     handler.setFormatter(JsonFormatter())
     root = logging.getLogger()

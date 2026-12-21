@@ -24,6 +24,7 @@ class ExposureResponse(BaseModel):
     recommendations: list[str] = []
     provider: str
     provider_url: str | None = None
+    simulated: bool = False  # True: fixture/mock data, not a real breach result
 
 
 class ExposureListResponse(BaseModel):
