@@ -44,6 +44,7 @@ REGISTER_IP = Policy(limit=10, window=3600, base_lock=3600, max_lock=86400)
 RESET_REQUEST_IP = Policy(limit=10, window=3600, base_lock=3600, max_lock=86400)
 RESET_CONFIRM_IP = Policy(limit=10, window=900, base_lock=900, max_lock=3600)
 LOCKOUT_MEMORY = timedelta(hours=24)
+BREAKER_SECONDS = 10.0   # a stopped Redis container costs 3-8 s per attempt (Docker DNS), so probe rarely
 
 
 def _now() -> datetime:
@@ -153,10 +154,17 @@ class Limiter:
     def _guard(self, fn):
         import redis as _redis
         from backend.app.core.errors import service_unavailable
+        # Circuit breaker: right after a failure, refuse immediately instead of paying the (DNS/connect) timeout again
+        # on every request. Still fail closed; it only makes the refusal fast. Retries resume after BREAKER_SECONDS.
+        if time.time() < _h.get("open_until", 0.0) and _h.get("open_for") is self.r:
+            with _h["lock"]:
+                _h["failures"] += 1          # a refused sign-in still counts for /ready; no log line (already logged)
+            raise service_unavailable("Sign-in is temporarily unavailable") from None
         try:
             out = fn()
         except _redis.RedisError as exc:  # fail closed: no throttle means no login. No fallback of any kind.
             _note_error(exc)
+            _h["open_until"], _h["open_for"] = time.time() + BREAKER_SECONDS, self.r
             raise service_unavailable("Sign-in is temporarily unavailable") from None
         _note_ok()
         return out

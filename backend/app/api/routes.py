@@ -10,7 +10,7 @@ import logging
 import re
 import secrets
 from collections import Counter
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from fastapi import APIRouter, BackgroundTasks, Depends, Path, Query, Request, Response
@@ -26,7 +26,7 @@ from backend.app.core import password_rules, throttle
 from backend.app.core.password_rules import WeakPassword
 from backend.app.core.security import decrypt_email, email_digest, hash_password, keyed_digest, verify_password
 from backend.app.db.models import (
-    Breach, Exposure, Notification, NotificationStatus, Plan, Scan, ScanStatus, User, WatchedEmail, WatchStatus,
+    AuditEvent, Breach, Exposure, Notification, NotificationStatus, Plan, Scan, ScanStatus, User, WatchedEmail, WatchStatus,
 )
 from backend.app.notifications import auth_mail
 from backend.app.notifications.base import Message
@@ -419,6 +419,12 @@ def set_phone(payload: PhoneRequest, request: Request, tasks: BackgroundTasks, u
     """Family plan: register a number for SMS alerts. It receives nothing until the texted code is confirmed."""
     if not entitlements_for(_plan(user)).sms_enabled:
         raise forbidden("SMS alerts need the Family plan")
+    since = datetime.now(UTC) - timedelta(hours=24)
+    sent = db.scalar(select(func.count()).select_from(AuditEvent).where(
+        AuditEvent.user_id == user.id, AuditEvent.event == "phone_code_sent", AuditEvent.at > since))
+    if (sent or 0) >= get_settings().sms_verification_per_day:   # SMS-pumping / cost guard, on top of the 60 s resend gap
+        raise ApiProblem(429, "Too Many Requests", "Too many codes requested today. Try again tomorrow.", "phone-daily-limit",
+                         headers={"Retry-After": "3600"})
     try:
         number, code = phone_svc.start(db, user, payload.phone)
     except phone_svc.PhoneError as exc:

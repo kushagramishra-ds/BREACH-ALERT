@@ -154,3 +154,26 @@ def test_startup_logs_unreachable_redis_and_unsafe_production_config(monkeypatch
     with applogs.at_level(logging.INFO):
         _log_startup_state()
     assert "database throttle store" in applogs.text
+
+
+def test_breaker_makes_refusals_fast_and_still_fails_closed(monkeypatch):
+    """After one failed Redis call, further sign-ins are refused without touching Redis (no repeated DNS/connect timeout)."""
+    import time as _t
+    app, _ = make_app(monkeypatch, "redis", REDIS_URL=DEAD)
+    calls = {"n": 0}
+
+    class Boom:
+        def register_script(self, *_):
+            def f(*a, **k):
+                calls["n"] += 1
+                raise redis_lib.ConnectionError("down")
+            return f
+        def time(self):
+            calls["n"] += 1
+            raise redis_lib.ConnectionError("down")
+
+    app.state.auth_redis = Boom()
+    assert [login(app).status_code for _ in range(5)] == [503] * 5
+    assert calls["n"] == 1                                        # only the first request reached Redis
+    monkeypatch.setattr(_t, "time", lambda real=_t.time: real() + throttle.BREAKER_SECONDS + 1)
+    assert login(app).status_code == 503 and calls["n"] == 2      # breaker closed again: Redis is retried

@@ -16,9 +16,10 @@ import secrets
 from datetime import datetime, timedelta, timezone
 from typing import Callable, Optional
 
-from sqlalchemy import select, update
+from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session
 
+from backend.app.core.config import get_settings
 from backend.app.core.security import decrypt_email
 from backend.app.db.models import (
     Breach, Notification, NotificationChannel, NotificationDelivery, NotificationStatus, Plan, User, WatchedEmail,
@@ -100,6 +101,21 @@ def _build_message(db: Session, d: NotificationDelivery) -> Optional[Message]:
     return Message("sms", decrypt_email(user.phone_encrypted), render_sms(n.breach_name, watched, simulated=simulated), key)
 
 
+def _sms_over_cap(db: Session, d: NotificationDelivery, now: datetime) -> bool:
+    """Per-account rolling 24 h cap on alert texts. Email is unaffected, so the alert still arrives."""
+    if d.channel != NotificationChannel.SMS:
+        return False
+    uid = db.scalar(select(WatchedEmail.user_id).join(Notification, Notification.watch_id == WatchedEmail.id)
+                    .where(Notification.id == d.notification_id))
+    sent = db.scalar(select(func.count()).select_from(NotificationDelivery)
+                     .join(Notification, Notification.id == NotificationDelivery.notification_id)
+                     .join(WatchedEmail, WatchedEmail.id == Notification.watch_id)
+                     .where(WatchedEmail.user_id == uid, NotificationDelivery.channel == NotificationChannel.SMS,
+                            NotificationDelivery.status == NotificationStatus.DELIVERED,
+                            NotificationDelivery.delivered_at > now - timedelta(hours=24)))
+    return (sent or 0) >= get_settings().sms_alerts_per_day
+
+
 def dispatch_due(
     db: Session, senders: dict[str, Sender], now: Optional[datetime] = None, *,
     max_attempts: int = 5, backoff_base: int = 60, backoff_max: int = 3600, claim_seconds: int = 120, limit: int = 20,
@@ -124,6 +140,11 @@ def dispatch_due(
             continue
         d = db.get(NotificationDelivery, did)
         db.refresh(d)
+        if _sms_over_cap(db, d, now):
+            d.next_attempt_at = now + timedelta(hours=1)  # not an attempt: retried when the 24 h window has room
+            db.commit()
+            counts["deferred_sms_cap"] = counts.get("deferred_sms_cap", 0) + 1
+            continue
         try:
             msg = _build_message(db, d)
             result = SendResult(False, False, "destination unavailable") if msg is None else senders[msg.channel].send(msg)

@@ -904,3 +904,10 @@ Stop at every milestone gate and wait for owner approval before proceeding to th
 6. Redis is single-node (no HA); throttling fails closed if it is down. No automated Postgres backup is shipped (documented only).
 7. SMS pumping: a Family user can trigger 1 verification SMS/minute to any number; add a daily cap before enabling real SMS.
 8. Python dependencies were not vulnerability-scanned (`pip-audit` not installed). Load/performance testing was not done.
+
+### Stabilization and release audit (2026-12-22)
+- Repo: clean tree, no real secrets tracked (only fake test keys), `.env`/`*.db`/`backups/` ignored.
+- Fixed: daily SMS caps; proxy healthcheck (was probing a 401 endpoint -> permanently unhealthy); proxy bound to 127.0.0.1 by default; pids limits/no-new-privileges everywhere; Redis-outage circuit breaker; backup/restore scripts (drilled).
+- Not fixed (evidence-based): CSP `unsafe-inline` (tried, breaks the app). Python deps unpinned.
+- Results: backend 455 passed (real Redis + PG16), frontend 27 + tsc + eslint + build clean, E2E 17 passed, production stack rebuilt and run locally.
+- Local load (127.0.0.1 via nginx, bounded): /health p50 6.7 ms, authed DB read p50 43 ms (~230 rps), login with Argon2 p50 356 ms (~20 rps, c=8), 401 path 826 rps; Redis ~12-15k ops/s sequential, 171k pipelined; Postgres pgbench select-only 53.8k tps, read-write 1.7k tps; worker scan recorded in 0.6-1.0 s. One Windows laptop in Docker Desktop: indicative only.

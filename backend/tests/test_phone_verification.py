@@ -155,3 +155,41 @@ def test_cleanup_clears_stale_codes(monkeypatch):
 def test_phone_helper_rules():
     assert phone_svc.normalise("+1 (415) 555-0123") == NUM
     assert phone_svc.mask(NUM) == "+1******0123"
+
+
+def test_daily_verification_sms_cap(monkeypatch):
+    app, S = make_app(monkeypatch, SMS_VERIFICATION_PER_DAY="3")
+    signup(app)
+    c = family(app)
+    codes = []
+    for _ in range(3):
+        codes.append(start(c).status_code)
+        with S() as db:                                   # skip the 60 s resend gap only
+            u = db.scalar(select(User)); u.phone_code_sent_at = None; db.commit()
+    assert codes == [202, 202, 202]
+    r = start(c)
+    assert r.status_code == 429 and r.json()["type"].endswith("phone-daily-limit")
+    assert len(app.state.senders["sms"].sent) == 3        # the 4th text was never sent
+
+
+def test_daily_alert_sms_cap_defers_sms_but_not_email(monkeypatch):
+    from backend.app.core.security import email_digest, encrypt_email
+    from backend.app.db.models import NotificationChannel, NotificationStatus, WatchedEmail
+    from backend.app.notifications.base import SendResult
+    from backend.app.notifications.outbox import create_alert, dispatch_due
+    from backend.app.notifications.senders import MockSender
+    app, S = make_app(monkeypatch, SMS_ALERTS_PER_DAY="2")
+    signup(app)
+    c = family(app)
+    c.post(URL + "/verify", json={"code": start(c).json()["dev_code"]}, headers=csrf(c))
+    senders = {"email": MockSender("email"), "sms": MockSender("sms")}
+    with S() as db:
+        u = db.scalar(select(User))
+        for i in range(4):
+            w = WatchedEmail(id=f"w{i}", user_id=u.id, email_encrypted=encrypt_email(f"a{i}@example.test"),
+                             email_digest=email_digest(f"a{i}@example.test"))
+            db.add(w); db.flush(); create_alert(db, w, f"B{i}")
+        db.commit()
+        counts = dispatch_due(db, senders, limit=50)
+        assert len(senders["email"].sent) == 4            # email is never capped
+        assert len(senders["sms"].sent) == 2 and counts["deferred_sms_cap"] == 2

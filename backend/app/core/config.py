@@ -84,6 +84,8 @@ class Settings(BaseSettings):
     stripe_price_family: str | None = None
     billing_webhook_tolerance_seconds: int = Field(default=300, ge=30, le=900)
     sms_provider: str = "mock"  # mock | twilio
+    sms_verification_per_day: int = Field(default=5, ge=1)   # phone-code texts per account per rolling 24 h (SMS pumping guard)
+    sms_alerts_per_day: int = Field(default=20, ge=1)        # breach-alert texts per account per rolling 24 h (cost guard)
     twilio_account_sid: str | None = None
     twilio_auth_token: str | None = None
     twilio_from_number: str | None = None

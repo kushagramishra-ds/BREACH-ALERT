@@ -16,3 +16,4 @@ htmlcov/
 out/
 *.tsbuildinfo
 next-env.d.ts
+backups/

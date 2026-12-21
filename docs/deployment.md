@@ -34,7 +34,18 @@ records the path only: tokens in `?token=` never reach logs (verified, see `depl
 | PaaS | Render / Railway / Fly.io have limited free or trial tiers | free workers/DBs are time-limited or sleep; the worker needs to run continuously |
 | Email | Brevo free plan (kept as the provider) | needs a verified sender; delivery **not verified yet** |
 
+## Backup and restore (drilled locally)
+```
+sh deploy/backup.sh backups/pre-upgrade.sql.gz            # pg_dump | gzip, mode 0600, refuses to leave an empty file
+docker compose -f docker-compose.prod.yml --env-file .env.production stop api worker
+sh deploy/restore.sh backups/pre-upgrade.sql.gz --yes     # DESTRUCTIVE, single transaction, needs --yes
+docker compose -f docker-compose.prod.yml --env-file .env.production start api worker
+```
+Drill result: seeded account -> backup -> account deleted (login 401) -> restore -> login 200. Dumps hold encrypted emails and
+password hashes: keep them off the host, encrypted, and test a restore on a schedule. `backups/` is git-ignored.
+
 ## Backups and operations
 - Postgres: schedule `pg_dump` (volume `pg-data`). Redis holds the job queue and throttle counters (AOF on; loss = queued jobs/limits reset, not user data).
 - Rotate `HMAC_KEY`/`ENCRYPTION_KEY` only with a migration plan: they protect stored email addresses and every digest.
+- Proxy: after recreating `api`/`web`, nginx re-resolves names within 10 s (runtime resolver); the proxy publishes on `127.0.0.1` unless `BIND_ADDR` is set.
 - Watch `/ready` `problems`, `redis_persistence`, `worker` (`alive`), and the logs for `maintenance step failed`.
