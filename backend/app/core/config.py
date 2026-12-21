@@ -63,9 +63,13 @@ class Settings(BaseSettings):
     brevo_api_key: str | None = None
     email_from: str = "alerts@breachalert.example"  # must be a sender/domain validated in Brevo
     email_from_name: str = "BreachAlert"
-    # Brevo has no per-message way to disable click tracking/link rewriting. Production readiness requires the operator to
-    # state they have dealt with it (disabled by Brevo for the account, or the risk reviewed and accepted): docs/security.md.
-    email_link_tracking_reviewed: bool = False
+    # Brevo has no per-message way to disable click tracking/link rewriting. Production readiness needs a recorded decision
+    # (who, when, reference, expiry, evidence or compensating control): see core/email_policy.py and docs/security.md.
+    email_tracking_decision: str | None = None            # disabled_by_provider | risk_accepted
+    email_tracking_decided_by: str | None = None
+    email_tracking_decided_on: str | None = None          # YYYY-MM-DD
+    email_tracking_reference: str | None = None           # ticket / ADR / document id
+    email_tracking_observed_link_host: str | None = None  # host of the link in a REAL received email (disabled_by_provider)
     sms_provider: str = "mock"  # mock | twilio
     twilio_account_sid: str | None = None
     twilio_auth_token: str | None = None

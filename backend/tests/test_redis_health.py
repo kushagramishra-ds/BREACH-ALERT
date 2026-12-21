@@ -66,7 +66,7 @@ def test_ready_is_503_when_redis_is_unreachable_and_never_prints_the_url(monkeyp
 
 
 @pytest.mark.parametrize("env,problem", [
-    ({"ENV": "production", "EMAIL_PROVIDER": "brevo", "BREVO_API_KEY": "k", "EMAIL_FROM": "alerts@real-domain.io", "EMAIL_LINK_TRACKING_REVIEWED": "true"}, "throttle_backend_not_redis_in_production"),
+    ({"ENV": "production", "EMAIL_PROVIDER": "brevo", "BREVO_API_KEY": "k", "EMAIL_FROM": "alerts@real-domain.io"}, "throttle_backend_not_redis_in_production"),
     ({"ENV": "production", "THROTTLE_BACKEND": "redis", "REDIS_URL": REDIS_URL or "redis://127.0.0.1:6379/0"}, "email_provider_mock_in_production"),
     ({"THROTTLE_BACKEND": "redis", "REDIS_URL": ""}, "redis_url_missing_for_auth_throttle"),
 ])

@@ -271,35 +271,30 @@ def test_brevo_adapter_receives_name_and_sender_from_config(monkeypatch):
     assert (sender._from, sender._name, sender._key) == ("alerts@real-domain.io", "Acme Alerts", KEY)
 
 
-# ------------------------------------------------------------------ production readiness
-def ready_problems(monkeypatch, **env):
-    app, _ = make_app(monkeypatch, "database", **env)
-    r = TestClient(app).get("/ready")
-    return r.status_code, r.json()["problems"], r.text
+# ------------------------------------------------------------------ retry schedule
+def test_retry_schedule_is_bounded_and_backs_off(monkeypatch):
+    slept = []
+    monkeypatch.setattr(auth_mail.time, "sleep", slept.append)
+    sg = FakeBrevo(429, 503, 201)
+    app, _ = app_with(monkeypatch, sg)
+    reg(app)
+    assert slept == [0.5, 2.0] and len(sg.requests) == 3 and sum(auth_mail.RETRY_DELAYS) < 5   # never ties up a worker for long
 
 
-GOOD = dict(ENV="production", EMAIL_PROVIDER="brevo", BREVO_API_KEY=KEY, EMAIL_FROM="alerts@real-domain.io",
-            EMAIL_LINK_TRACKING_REVIEWED="true", REDIS_URL="")
+@pytest.mark.parametrize("status", [400, 401, 402, 403, 404, 422])
+def test_permanent_failures_are_attempted_once_without_waiting(monkeypatch, status):
+    slept = []
+    monkeypatch.setattr(auth_mail.time, "sleep", slept.append)
+    sg = FakeBrevo(status)
+    app, _ = app_with(monkeypatch, sg)
+    assert reg(app).status_code == 202
+    assert len(sg.requests) == 1 and slept == []
 
 
-def test_readiness_recognises_brevo_and_hides_the_key(monkeypatch):
-    code, problems, text = ready_problems(monkeypatch, **GOOD)
-    assert "email_provider_mock_in_production" not in problems and "brevo_api_key_missing" not in problems
-    assert "brevo_link_tracking_not_reviewed" not in problems and "email_from_is_placeholder" not in problems
-    assert KEY not in text and '"provider":"brevo"' in text.replace(" ", "")
-
-
-@pytest.mark.parametrize("override,problem", [
-    ({"BREVO_API_KEY": ""}, "brevo_api_key_missing"),
-    ({"EMAIL_FROM": "alerts@breachalert.example"}, "email_from_is_placeholder"),
-    ({"EMAIL_LINK_TRACKING_REVIEWED": "false"}, "brevo_link_tracking_not_reviewed"),
-    ({"EMAIL_PROVIDER": "sendgrid"}, "email_provider_unknown"),
-])
-def test_readiness_flags_each_brevo_misconfiguration(monkeypatch, override, problem):
-    code, problems, _ = ready_problems(monkeypatch, **{**GOOD, **override})
-    assert code == 503 and problem in problems
-
-
-def test_tracking_review_is_only_required_in_production(monkeypatch):
-    _, problems, _ = ready_problems(monkeypatch, **{**GOOD, "ENV": "development", "EMAIL_LINK_TRACKING_REVIEWED": "false"})
-    assert "brevo_link_tracking_not_reviewed" not in problems
+def test_every_mail_kind_goes_through_the_same_retrying_path(monkeypatch):
+    sg = FakeBrevo(503, 201, 503, 201, 503, 201, 503, 201)             # each first attempt fails, the retry succeeds
+    app, _ = app_with(monkeypatch, sg)
+    reg(app)                                                          # confirmation
+    reg(app)                                                          # same unverified address: fresh link
+    TestClient(app).post(f"{API}/password-reset/request", json={"email": EMAIL})   # unknown to the reset path? still 202
+    assert all(r.url.host == "api.brevo.com" for r in sg.requests) and auth_mail.health()["consecutive_failures"] == 0

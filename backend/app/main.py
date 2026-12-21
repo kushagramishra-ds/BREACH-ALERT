@@ -55,6 +55,15 @@ def _log_startup_state() -> None:
             (log.info if ok else log.error)("auth throttle Redis %s", "reachable" if ok else "UNREACHABLE: sign-in will be refused (fail closed)")
     elif s.is_production:
         log.error("production with the database throttle store: not race-free, use BREACHALERT_THROTTLE_BACKEND=redis")
+    if s.email_provider == "brevo":
+        from backend.app.core import email_policy
+
+        probs = email_policy.tracking_problems(s)
+        if s.is_production and probs:
+            log.error("Brevo link-tracking decision not acceptable for production: %s", ", ".join(probs))
+        elif s.email_tracking_decision:  # an audit line: who decided what, when, where it is recorded
+            log.info("Brevo link-tracking decision: %s by %s on %s (ref %s)", s.email_tracking_decision,
+                     s.email_tracking_decided_by, s.email_tracking_decided_on, s.email_tracking_reference)
     if s.is_production and s.email_provider == "mock":
         log.error("production with the mock email provider: account mail is NOT being delivered")
 
@@ -94,7 +103,9 @@ def create_app() -> FastAPI:
         Everything else is reported so operators can alert on it."""
         import time
 
-        from backend.app.core import throttle
+        import re
+
+        from backend.app.core import email_policy, throttle
         from backend.app.notifications import auth_mail
 
         redis_state, worker_state, latency_ms = "not_configured", "unknown", None
@@ -127,15 +138,24 @@ def create_app() -> FastAPI:
             if settings.email_provider == "mock":
                 problems.append("email_provider_mock_in_production")
         if settings.email_provider == "brevo":
+            from backend.app.core import email_policy
+
             if not settings.brevo_api_key:
                 problems.append("brevo_api_key_missing")  # first account mail would fail with a 500
             if settings.is_production:
                 if settings.email_from.lower().rsplit("@", 1)[-1].endswith((".example", ".test", ".invalid", ".localhost")):
                     problems.append("email_from_is_placeholder")
-                if not settings.email_link_tracking_reviewed:
-                    problems.append("brevo_link_tracking_not_reviewed")
+                problems += email_policy.tracking_problems(settings)
         elif settings.email_provider != "mock":
             problems.append("email_provider_unknown")
+        if settings.is_production:
+            from urllib.parse import urlparse
+
+            fu = urlparse(settings.frontend_url)
+            if fu.scheme != "https" or (fu.hostname or "") in ("localhost", "127.0.0.1", "::1", ""):
+                problems.append("frontend_url_not_public_https")  # every emailed link is built from it
+        if not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", settings.email_from):
+            problems.append("email_from_invalid")
         if settings.throttle_backend == "redis" and not settings.redis_url:
             problems.append("redis_url_missing_for_auth_throttle")  # sign-in would be refused (fail closed)
         ok = redis_state != "unavailable" and not problems
@@ -143,7 +163,9 @@ def create_app() -> FastAPI:
             {"status": "ready" if ok else "not_ready", "db": "ok", "redis": redis_state, "worker": worker_state,
              "redis_latency_ms": latency_ms, "redis_persistence": persistence, "redis_memory": memory,
              "throttle": {"backend": settings.throttle_backend, **(throttle.health() if settings.throttle_backend == "redis" else {})},
-             "email": {"provider": settings.email_provider, **auth_mail.health()}, "problems": problems},
+             "email": {"provider": settings.email_provider, **auth_mail.health(),
+                       **({"tracking": email_policy.decision_summary(settings)} if settings.email_provider == "brevo" else {})},
+             "problems": problems},
             status_code=200 if ok else 503,
         )
 

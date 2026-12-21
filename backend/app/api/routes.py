@@ -180,7 +180,7 @@ def _verification_mail(request: Request, tasks: BackgroundTasks, db: Session, us
     _queue_mail(request, tasks, user, "Confirm your BreachAlert account",
                 f"Confirm this address to finish creating your BreachAlert account. The link works once and expires in "
                 f"{s.email_verification_ttl_hours} hours:\n{link}\n\nIf you did not sign up, ignore this message.",
-                f"verify-account:{user.id}:{token[:8]}")
+                f"verify-account:{secrets.token_hex(6)}")
     return token
 
 
@@ -216,7 +216,7 @@ def register(payload: RegisterRequest, request: Request, tasks: BackgroundTasks,
                         f"Someone tried to create a BreachAlert account with this address, but you already have one. "
                         f"Sign in, or reset your password at {get_settings().frontend_url.rstrip('/')}/forgot-password "
                         "if you have forgotten it. If this was not you, no action is needed.",
-                        f"register-existing:{user.id}:{secrets.token_hex(4)}")
+                        f"register-existing:{secrets.token_hex(6)}")
         _audit(db, request, "register_existing_account", "success", email=email, user=user)
     return RegisterAccepted(dev_verification_token=_dev_token(token))
 
@@ -330,7 +330,7 @@ def password_reset_request(payload: PasswordResetRequest, request: Request, task
         _queue_mail(request, tasks, user, "Reset your BreachAlert password",
                     f"Someone asked to reset your BreachAlert password. Use this link within "
                     f"{s.password_reset_ttl_minutes} minutes:\n{link}\n\nIf this was not you, ignore this message; "
-                    "your password has not changed.", f"pwreset:{user.id}:{token[:8]}")
+                    "your password has not changed.", f"pwreset:{secrets.token_hex(6)}")
     return PasswordResetRequested(dev_reset_token=_dev_token(token))
 
 
@@ -355,7 +355,7 @@ def password_reset_confirm(payload: PasswordResetConfirm, request: Request, task
     _audit(db, request, "reset_completed", "success", user=user)
     _queue_mail(request, tasks, user, "Your BreachAlert password was changed",
                 "Your BreachAlert password was just changed and all sessions were signed out. If this was not you, reset it again and contact support.",
-                f"pwchanged:{user.id}:{payload.token[:8]}")
+                f"pwchanged:{secrets.token_hex(6)}")
     return Response(status_code=204)
 
 
@@ -482,7 +482,7 @@ def resend_verification(request: Request, watch_id: str = Path(...), user: User 
     link = f"{s.frontend_url.rstrip('/')}/verify?watch={w.id}&token={token}"
     body = f"Confirm that you own this address and want BreachAlert to monitor it:\n{link}\n\nIf you did not request this, ignore this message."
     result = _senders(request)["email"].send(Message("email", decrypt_email(w.email_encrypted), body,
-                                                     f"verify:{w.id}:{token[:8]}", "Confirm your BreachAlert watch"))
+                                                     f"verify:{secrets.token_hex(6)}", "Confirm your BreachAlert watch"))
     if not result.ok:
         raise service_unavailable("Could not send the verification email")
     dev = token if (not s.is_production and s.email_provider == "mock") else None

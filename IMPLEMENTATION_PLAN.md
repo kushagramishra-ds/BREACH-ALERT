@@ -879,3 +879,9 @@ Stop at every milestone gate and wait for owner approval before proceeding to th
 **Tests:** backend 349 passed, 0 skipped (real Redis and PostgreSQL).
 **Next milestone (not started):** Milestone 10 — Plans and optional sandbox billing
 
+### Brevo integration verification (2026-12-22, before M10)
+**Status:** audited and hardened; live delivery NOT verified (no credentials; the owner performs the manual tests in `docs/security.md`)
+**Fixed:** tracking "reviewed" boolean replaced by a recorded, expiring, evidence-checked decision (readiness cannot be satisfied by one flag); message idempotency keys no longer embed `token[:8]`/user id (visible in `repr`); readiness now checks `frontend_url` (public https), sender format, decision date/expiry/evidence/token TTLs; `Referrer-Policy: no-referrer` + `no-store` on token pages; urllib3/hpack/h2 loggers silenced.
+**Tests:** backend 401 passed, 0 skipped (real Redis and PostgreSQL); new: readiness policy (41), log hygiene incl. real-server output and a mutation check (9), retry schedule/permanent failures (9). Frontend build verified for headers.
+**Next milestone (not started):** Milestone 10 — Plans and optional sandbox billing
+

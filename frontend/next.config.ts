@@ -12,6 +12,18 @@ const nextConfig: NextConfig = {
       "*.css": { loaders: ["@tailwindcss/turbopack"], as: "*.css" },
     },
   },
+  // Emailed links carry single-use tokens in the query string: keep them out of Referer headers and caches.
+  async headers() {
+    const tokenPage = [
+      { key: "Referrer-Policy", value: "no-referrer" },
+      { key: "Cache-Control", value: "no-store" },
+    ];
+    return [
+      { source: "/reset-password", headers: tokenPage },
+      { source: "/verify-email", headers: tokenPage },
+      { source: "/verify", headers: tokenPage },
+    ];
+  },
   async rewrites() {
     return [{ source: "/api/:path*", destination: `${API_URL}/api/:path*` }];
   },
