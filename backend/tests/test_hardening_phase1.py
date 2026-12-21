@@ -121,7 +121,7 @@ def test_cleanup_removes_only_dead_rows(monkeypatch):
     seed_rows(Session)
     with Session() as db:
         counts = maintenance.run_maintenance(db, NOW)
-    assert counts == {"audit_events": 1, "sessions": 2, "reset_tokens": 2, "verification_tokens": 1, "throttle_rows": 1}
+    assert counts == {"audit_events": 1, "sessions": 2, "reset_tokens": 2, "verification_tokens": 1, "throttle_rows": 1, "phone_codes": 0}
     with Session() as db:
         assert ids(db, AuthSession) == {"s-live", "s-expired-recent", "s-revoked-recent"}
         assert ids(db, PasswordResetToken) == {"r-live"} and ids(db, EmailVerificationToken) == {"v-live"}

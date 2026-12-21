@@ -11,11 +11,11 @@ import logging
 from datetime import datetime, timedelta, timezone
 from typing import Optional
 
-from sqlalchemy import and_, delete, or_
+from sqlalchemy import and_, delete, or_, update
 from sqlalchemy.orm import Session
 
 from backend.app.core.config import get_settings
-from backend.app.db.models import AuthSession, AuthThrottle, EmailVerificationToken, PasswordResetToken
+from backend.app.db.models import AuthSession, AuthThrottle, EmailVerificationToken, PasswordResetToken, User
 from backend.app.services import audit
 
 log = logging.getLogger("breachalert.maintenance")
@@ -32,6 +32,8 @@ def run_maintenance(db: Session, now: Optional[datetime] = None) -> dict[str, in
         out[key] = db.execute(delete(model).where(or_(model.expires_at < now - TOKEN_KEEP,
                                                       and_(model.used_at.is_not(None), model.used_at < now - TOKEN_KEEP)))).rowcount
     out["throttle_rows"] = db.execute(delete(AuthThrottle).where(AuthThrottle.updated_at < now - timedelta(days=2))).rowcount
+    out["phone_codes"] = db.execute(update(User).where(User.phone_code_expires_at.is_not(None), User.phone_code_expires_at < now - GRACE)
+                                    .values(phone_code_digest=None, phone_code_expires_at=None, phone_code_attempts=0)).rowcount
     db.commit()
     return out
 

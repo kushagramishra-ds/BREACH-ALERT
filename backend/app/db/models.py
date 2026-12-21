@@ -86,6 +86,12 @@ class User(Base):
     plan_entitlements: Mapped[Optional[dict]] = mapped_column(JSON, nullable=True)
     # Optional SMS destination (Family plan); encrypted like emails. Never logged.
     phone_encrypted: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    # SMS is only sent to a number whose owner proved control with a one-time code (keyed digest, never the code).
+    phone_verified_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    phone_code_digest: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
+    phone_code_expires_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    phone_code_sent_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    phone_code_attempts: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     # Explicit opt-in to sending watched emails to HIBP (direct lookup). None = not consented.
     hibp_consent_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     # Set when the owner proves control of the address; login is refused until then.

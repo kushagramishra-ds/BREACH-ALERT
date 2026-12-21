@@ -48,7 +48,7 @@ def create_alert(db: Session, watch: WatchedEmail, breach_name: str, now: Option
     db.add(n)
     channels = [NotificationChannel.EMAIL]
     user = db.get(User, watch.user_id)
-    if user and user.plan == Plan.FAMILY and user.phone_encrypted:  # SMS: Family plan only
+    if user and user.plan == Plan.FAMILY and user.phone_encrypted and user.phone_verified_at:  # SMS: Family plan only
         channels.append(NotificationChannel.SMS)
     for ch in channels:
         db.add(NotificationDelivery(
@@ -95,7 +95,7 @@ def _build_message(db: Session, d: NotificationDelivery) -> Optional[Message]:
     if d.channel == NotificationChannel.EMAIL:
         subject, body = render_email(n.breach_name, watched, classes, recommend(classes), provider=provider, simulated=simulated)
         return Message("email", decrypt_email(user.email_encrypted), body, key, subject)
-    if not user.phone_encrypted or user.plan != Plan.FAMILY:
+    if not user.phone_encrypted or not user.phone_verified_at or user.plan != Plan.FAMILY:
         return None
     return Message("sms", decrypt_email(user.phone_encrypted), render_sms(n.breach_name, watched, simulated=simulated), key)
 

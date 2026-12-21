@@ -40,12 +40,13 @@ from backend.app.schemas.auth import (
 )
 from backend.app.schemas.exposures import ExposureListResponse, ExposureResponse
 from backend.app.schemas.notifications import NotificationListResponse, NotificationResponse
-from backend.app.schemas.plan import AccountResponse, PlanResponse, PlanSwitchRequest, entitlements_for
+from backend.app.schemas.plan import (AccountResponse, PhoneRequest, PhoneStarted, PhoneVerifyRequest, PlanResponse,
+                                      PlanSwitchRequest, entitlements_for)
 from backend.app.schemas.watches import (
     ScanListResponse, ScanResponse, ScanTriggerResponse, VerifyRequest, VerifyResponse, WatchCreate,
     WatchListResponse, WatchResponse, mask_email,
 )
-from backend.app.services import audit, email_verification, password_reset, sessions
+from backend.app.services import audit, email_verification, password_reset, phone as phone_svc, sessions
 from backend.app.services.auth import login as svc_login, register as svc_register
 from backend.app.services.deletion import delete_account as svc_delete_account
 from backend.app.services.recommendations import recommend_text
@@ -390,7 +391,62 @@ def get_account(user: User = Depends(current_user), db: Session = Depends(get_db
     count = db.scalar(select(func.count()).select_from(WatchedEmail).where(WatchedEmail.user_id == user.id))
     return AccountResponse(id=user.id, email=decrypt_email(user.email_encrypted), plan=_plan(user),
                            plan_entitlements=entitlements_for(_plan(user)), watch_count=count,
-                           created_at=_aware(user.created_at))
+                           created_at=_aware(user.created_at),
+                           phone_masked=phone_svc.mask(decrypt_email(user.phone_encrypted)) if user.phone_encrypted else None,
+                           phone_verified=bool(user.phone_verified_at))
+
+
+_PHONE_PROBLEMS = {
+    "invalid-number": (422, "Enter the number in international format, e.g. +14155550123."),
+    "too-soon": (429, "A code was sent a moment ago. Wait a minute before asking for another."),
+    "no-pending-code": (422, "There is no code to confirm. Request a new one."),
+    "wrong-code": (422, "That code is not correct."),
+    "expired": (422, "That code has expired. Request a new one."),
+}
+
+
+def _phone_problem(code: str) -> ApiProblem:
+    status, detail = _PHONE_PROBLEMS[code]
+    return ApiProblem(status, "Validation Error" if status == 422 else "Too Many Requests", detail, f"phone-{code}",
+                      headers={"Retry-After": "60"} if status == 429 else None)
+
+
+@router.put("/account/phone", response_model=PhoneStarted, status_code=202, tags=["account"])
+def set_phone(payload: PhoneRequest, request: Request, tasks: BackgroundTasks, user: User = Depends(current_user),
+              db: Session = Depends(get_db)) -> PhoneStarted:
+    """Family plan: register a number for SMS alerts. It receives nothing until the texted code is confirmed."""
+    if not entitlements_for(_plan(user)).sms_enabled:
+        raise forbidden("SMS alerts need the Family plan")
+    try:
+        number, code = phone_svc.start(db, user, payload.phone)
+    except phone_svc.PhoneError as exc:
+        raise _phone_problem(exc.code) from None
+    _audit(db, request, "phone_code_sent", "success", user=user)
+    tasks.add_task(auth_mail.deliver, _senders(request)["sms"],
+                   Message("sms", number, f"BreachAlert code: {code}. It expires in 10 minutes. Never share it.",
+                           f"phone-code:{secrets.token_hex(6)}"), "phone-code")
+    s = get_settings()
+    echo = code if not s.is_production and s.sms_provider == "mock" else None
+    return PhoneStarted(phone_masked=phone_svc.mask(number), dev_code=echo)
+
+
+@router.post("/account/phone/verify", status_code=204, tags=["account"])
+def verify_phone(payload: PhoneVerifyRequest, request: Request, user: User = Depends(current_user),
+                 db: Session = Depends(get_db)) -> Response:
+    try:
+        phone_svc.confirm(db, user, payload.code)
+    except phone_svc.PhoneError as exc:
+        _audit(db, request, "phone_verify_failed", "failure", user=user, detail=exc.code)
+        raise _phone_problem(exc.code) from None
+    _audit(db, request, "phone_verified", "success", user=user)
+    return Response(status_code=204)
+
+
+@router.delete("/account/phone", status_code=204, tags=["account"])
+def remove_phone(request: Request, user: User = Depends(current_user), db: Session = Depends(get_db)) -> Response:
+    phone_svc.remove(db, user)
+    _audit(db, request, "phone_removed", "success", user=user)
+    return Response(status_code=204)
 
 
 @router.delete("/account", status_code=204, tags=["account"])

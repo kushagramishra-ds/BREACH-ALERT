@@ -51,7 +51,8 @@ def db():
 def add_watch(db, plan=Plan.FREE, phone="+15550100", wid="a1"):
     uid = f"u_{wid}"
     db.add(User(id=uid, email_encrypted=encrypt_email("owner@example.test"), email_digest=email_digest(uid + "o"),
-                password_hash="x", plan=plan, phone_encrypted=encrypt_email(phone) if phone else None))
+                password_hash="x", plan=plan, phone_encrypted=encrypt_email(phone) if phone else None,
+                phone_verified_at=datetime.now(timezone.utc) if phone else None))
     db.add(WatchedEmail(id=wid, user_id=uid, email_encrypted=encrypt_email("alex@example.test"),
                         email_digest=email_digest(uid + "w"), verified_at=T))
     db.commit()

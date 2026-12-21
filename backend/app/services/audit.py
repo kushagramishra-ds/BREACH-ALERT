@@ -21,6 +21,7 @@ EVENTS = {
     "register_requested", "register_existing_account", "email_verified", "email_verify_failed",
     "login", "login_unverified", "logout", "logout_all", "password_changed",
     "reset_requested", "reset_completed", "reset_failed", "lockout", "rate_limited", "account_deleted",
+    "phone_code_sent", "phone_verified", "phone_verify_failed", "phone_removed",
 }
 
 

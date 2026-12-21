@@ -125,3 +125,12 @@ See [deployment-proxy.md](deployment-proxy.md): exact nginx configuration, the f
 - CSP/HSTS/security headers and real HTTPS cookie verification (M11).
 - MFA, session/device list UI.
 - Billing (M10); Dockerfiles and deployment (M12).
+
+## Phase 1 final hardening (2026-12-21)
+- **Argon2id** parameters are configurable (`BREACHALERT_ARGON2_*`, floors enforced), hashes are upgraded at login, concurrency is capped; `python -m backend.app.dev_tools argon2-bench` measures this machine. Tune so one hash takes ~250-500 ms on production hardware.
+- **Retention**: `services/maintenance.py` runs from the worker (Redis-locked, once per `audit_cleanup_interval_seconds`): audit events past `audit_retention_days`, dead sessions, used/expired tokens, stale throttle rows and phone codes.
+- **Passwords** may not contain the account's email local part (`password-too-similar`).
+- **API headers** (every response, including errors): nosniff, `no-referrer`, `X-Frame-Options: DENY`, CORP/COOP same-origin, restrictive Permissions-Policy, `default-src 'none'` CSP, `Cache-Control: no-store` on `/api`. HSTS (1 year, includeSubDomains, no preload) in production. `/docs`, `/redoc`, `/openapi.json` are disabled in production. No `Server` banner.
+- **Frontend CSP** (static, `next.config.ts`): `default-src 'self'`, `object-src 'none'`, `frame-ancestors 'none'`, `base-uri/form-action 'self'`, `connect-src 'self'`, `upgrade-insecure-requests` (prod). **Known trade-off:** `script-src` includes `'unsafe-inline'` because Next.js injects inline bootstrap scripts; a nonce-based CSP needs dynamic rendering of every page. Accepted for now; XSS defence rests on React escaping plus the otherwise strict policy and no third-party origins.
+- **TLS cookies** verified against a real HTTPS uvicorn with a self-signed cert: `__Host-ba_session` is `Secure; HttpOnly; SameSite=Lax; Path=/`, no `Domain`, HSTS present, CSRF enforced.
+- **Phone verification**: SMS alerts only go to a number whose owner confirmed a 6-digit code (keyed digest, 10 min, 5 tries, 60 s resend, Family plan only). Residual risk: a Family user can trigger 1 SMS/min to any number (SMS pumping); add a daily cap if a real SMS provider is enabled.
