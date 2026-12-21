@@ -885,3 +885,22 @@ Stop at every milestone gate and wait for owner approval before proceeding to th
 **Tests:** backend 401 passed, 0 skipped (real Redis and PostgreSQL); new: readiness policy (41), log hygiene incl. real-server output and a mutation check (9), retry schedule/permanent failures (9). Frontend build verified for headers.
 **Next milestone (not started):** Milestone 10 — Plans and optional sandbox billing
 
+
+### Final completion phase: hardening, E2E, M10-M12, audit (2026-12-22)
+**Done and verified (what was actually run):**
+- Backend: **452 tests passed, 0 skipped** against real Redis 7 and real PostgreSQL 16 (throwaway container). Frontend: tsc, eslint, 27 Vitest tests, `next build` clean; `npm audit` 0 vulnerabilities (frontend runtime + e2e). **Playwright E2E: 17 passed** in Edge against the real stack (migrated DB -> API -> Next production build), once with DB throttling and once with real Redis throttling.
+- Phase 1: Argon2 config/benchmark/rehash/concurrency cap; Redis-locked maintenance job (audit retention, dead sessions/tokens/throttle rows/phone codes); password-contains-identity rule; API security headers on every response + HSTS (production) + docs disabled in production + no Server banner; frontend CSP/HSTS/nosniff/frame headers; HTTPS cookie flags verified over real TLS (self-signed); nginx query-string-safe log format verified in a real container (token appeared 0 times); migration 0006 (redundant constraints dropped); phone verification (SMS only to a confirmed number).
+- Phase 2: E2E for registration, verification, login/logout, reset, session expiry (idle/absolute), lockout, rate limiting per client, copied-cookie replay, CSRF, open redirect, headers, CSP-violation watch on every page, error handling.
+- M10 (sandbox only): provider abstraction (mock simulator; Stripe TEST mode via httpx, live keys refused), signed webhooks (HMAC + timestamp tolerance + size limit), event-id idempotency, session binding (only checkouts we issued to that user), duplicate-subscription prevention, out-of-order protection, plan changes only from verified events, downgrade keeps data, cancel-on-account-delete, UI + E2E. Migration 0007.
+- M11/M12: security docs, production Dockerfiles (non-root, read-only), `docker-compose.prod.yml` (own project name), nginx, `.env.production.example`, `docs/deployment.md`. The production stack was **built and run locally** (Postgres + Redis + migrate + API + worker + web + nginx, staging mode): login, scan through the worker, proxy header overwrite and lockout all worked.
+- Bugs found and fixed by the audit: `httpx` was a runtime dependency missing from `requirements.txt` (production image crashed on start); the image lacked the `starter/` package and fixtures the scan engine imports; nginx cached a stale upstream IP; authorization sweep added (every route private except an explicit allowlist).
+
+**Genuine production blockers / unverified (not claimed as done):**
+1. **Brevo live delivery** and the link-tracking decision: never exercised (no credentials). `/ready` blocks production until the decision is recorded.
+2. **Real HTTPS deployment**: TLS, HSTS preload-free setup and the proxy were tested locally only (self-signed cert, local nginx). No real domain/host was used.
+3. **Stripe**: only the mock simulator and request-shape tests with a mocked transport. Real Stripe test-mode checkout/webhook delivery is unverified, and **live payments are not supported by design**.
+4. **HIBP live lookups, Twilio SMS**: unverified (no keys). Breach data in this build is simulated unless an operator enables HIBP.
+5. **Frontend CSP keeps `script-src 'unsafe-inline'`** (Next inline bootstrap); nonce-based CSP not done.
+6. Redis is single-node (no HA); throttling fails closed if it is down. No automated Postgres backup is shipped (documented only).
+7. SMS pumping: a Family user can trigger 1 verification SMS/minute to any number; add a daily cap before enabling real SMS.
+8. Python dependencies were not vulnerability-scanned (`pip-audit` not installed). Load/performance testing was not done.
