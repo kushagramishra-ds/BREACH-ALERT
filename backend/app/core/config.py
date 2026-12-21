@@ -59,9 +59,13 @@ class Settings(BaseSettings):
     scheduler_hour_utc: int = Field(default=2, ge=0, le=23)
 
     # --- Milestone 8: notifications (mock by default; real credentials optional) ---
-    email_provider: str = "mock"  # mock | sendgrid
-    sendgrid_api_key: str | None = None
-    email_from: str = "alerts@breachalert.example"
+    email_provider: str = "mock"  # mock | brevo
+    brevo_api_key: str | None = None
+    email_from: str = "alerts@breachalert.example"  # must be a sender/domain validated in Brevo
+    email_from_name: str = "BreachAlert"
+    # Brevo has no per-message way to disable click tracking/link rewriting. Production readiness requires the operator to
+    # state they have dealt with it (disabled by Brevo for the account, or the risk reviewed and accepted): docs/security.md.
+    email_link_tracking_reviewed: bool = False
     sms_provider: str = "mock"  # mock | twilio
     twilio_account_sid: str | None = None
     twilio_auth_token: str | None = None

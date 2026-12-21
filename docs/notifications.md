@@ -12,7 +12,7 @@
 | Failed scans | recorded as failed scans; exposures and alerts untouched |
 
 ## Providers (mock by default, no paid credentials needed)
-`BREACHALERT_EMAIL_PROVIDER=mock|sendgrid` (`SENDGRID_API_KEY`, `EMAIL_FROM`), `BREACHALERT_SMS_PROVIDER=mock|twilio` (`TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_FROM_NUMBER`). A real provider without credentials fails at startup; it never falls back to mock silently. Mock senders only record messages in memory and mark content `[SIMULATED]`. Adapters were tested with mocked HTTP only; not yet verified against live SendGrid/Twilio.
+`BREACHALERT_EMAIL_PROVIDER=mock|brevo` (`BREVO_API_KEY`, `EMAIL_FROM`, `EMAIL_FROM_NAME`), `BREACHALERT_SMS_PROVIDER=mock|twilio` (`TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_FROM_NUMBER`). A real provider without credentials fails at startup; it never falls back to mock silently. Mock senders only record messages in memory and mark content `[SIMULATED]`. Adapters were tested with mocked HTTP only; not yet verified against live SendGrid/Twilio.
 
 ## Content and privacy
 Plain text only. The watched address is masked (`al***@example.test`). SMS never includes advice, only the masked address and breach name. Real HIBP-sourced emails carry the CC BY 4.0 attribution; simulated ones say so. Errors, logs and DB fields never hold addresses, phone numbers, keys or provider bodies.

@@ -126,6 +126,16 @@ def create_app() -> FastAPI:
                 problems.append("throttle_backend_not_redis_in_production")
             if settings.email_provider == "mock":
                 problems.append("email_provider_mock_in_production")
+        if settings.email_provider == "brevo":
+            if not settings.brevo_api_key:
+                problems.append("brevo_api_key_missing")  # first account mail would fail with a 500
+            if settings.is_production:
+                if settings.email_from.lower().rsplit("@", 1)[-1].endswith((".example", ".test", ".invalid", ".localhost")):
+                    problems.append("email_from_is_placeholder")
+                if not settings.email_link_tracking_reviewed:
+                    problems.append("brevo_link_tracking_not_reviewed")
+        elif settings.email_provider != "mock":
+            problems.append("email_provider_unknown")
         if settings.throttle_backend == "redis" and not settings.redis_url:
             problems.append("redis_url_missing_for_auth_throttle")  # sign-in would be refused (fail closed)
         ok = redis_state != "unavailable" and not problems

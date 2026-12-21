@@ -872,3 +872,10 @@ Stop at every milestone gate and wait for owner approval before proceeding to th
 **Not verified:** live SendGrid delivery; proxies other than nginx.
 **Next milestone (not started):** Milestone 10 — Plans and optional sandbox billing
 
+### Email provider change: SendGrid -> Brevo (2026-12-21, before M10)
+**Status:** implemented and tested against mocked HTTP; live delivery NOT verified (no key); details and setup in `docs/security.md`
+**Delivered:** `BrevoSender` (transactional API, `api-key` header, fixed host), SendGrid adapter and settings removed, `mail-check` updated, existing retry/health/log-safety wrapper unchanged, `/ready` recognises Brevo (key present, non-placeholder sender, tracking-review attestation in production).
+**Finding:** Brevo's API has no per-message way to disable click tracking or link rewriting; enforced instead by an operator attestation gate plus best-effort adapter behaviour (plain-text URLs, tracking consent false). Residual risk documented.
+**Tests:** backend 349 passed, 0 skipped (real Redis and PostgreSQL).
+**Next milestone (not started):** Milestone 10 — Plans and optional sandbox billing
+

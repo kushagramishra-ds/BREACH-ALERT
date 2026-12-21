@@ -24,7 +24,7 @@ from backend.app.db.models import (
 )
 from backend.app.notifications.base import Message, SendResult
 from backend.app.notifications.outbox import backoff_seconds, dispatch_due
-from backend.app.notifications.senders import MockSender, SendGridSender, TwilioSender, build_senders
+from backend.app.notifications.senders import BrevoSender, MockSender, TwilioSender, build_senders
 from backend.app.notifications.templates import render_email, render_sms
 from backend.app.providers.base import LookupOutcome as O, LookupResult, NormalizedBreach
 from backend.app.services.recommendations import recommend, recommend_text
@@ -248,19 +248,19 @@ def _http(handler):
     return httpx.Client(transport=httpx.MockTransport(handler))
 
 
-def test_sendgrid_request_and_status_mapping():
+def test_brevo_request_and_status_mapping():
     seen = {}
 
     def h(r):
-        seen["r"] = r; return httpx.Response(202)
+        seen["r"] = r; return httpx.Response(201, json={"messageId": "<x@y>"})
 
-    sg = SendGridSender("SG.secret", "from@example.test", _http(h))
-    res = sg.send(Message("email", "owner@example.test", "hello", "k", "Subj"))
+    bv = BrevoSender("xkeysib-secret", "from@example.test", "BreachAlert", _http(h))
+    res = bv.send(Message("email", "owner@example.test", "hello", "k", "Subj"))
     r = seen["r"]
-    assert res.ok and r.headers["authorization"] == "Bearer SG.secret" and b"owner@example.test" in r.content
-    assert "SG.secret" not in repr(sg)
-    for status, retry in ((429, True), (503, True), (400, False), (401, False)):
-        out = SendGridSender("k", "f@x.test", _http(lambda r, s=status: httpx.Response(s, text="body with owner@example.test"))).send(
+    assert res.ok and r.headers["api-key"] == "xkeysib-secret" and b"owner@example.test" in r.content
+    assert "xkeysib-secret" not in repr(bv)
+    for status, retry in ((429, True), (503, True), (400, False), (401, False), (402, False)):
+        out = BrevoSender("k", "f@x.test", client=_http(lambda r, s=status: httpx.Response(s, text="body with owner@example.test"))).send(
             Message("email", "owner@example.test", "b", "k", "s"))
         assert (out.ok, out.retryable) == (False, retry) and "example.test" not in out.error
 
@@ -287,7 +287,7 @@ def test_build_senders_defaults_to_mock_and_never_silently_falls_back():
     s = build_senders(Settings(**base))
     assert s["email"].simulated and s["sms"].simulated
     with pytest.raises(ValueError):
-        build_senders(Settings(email_provider="sendgrid", **base))
+        build_senders(Settings(email_provider="brevo", **base))
     with pytest.raises(ValueError):
         build_senders(Settings(sms_provider="twilio", **base))
-    assert not build_senders(Settings(email_provider="sendgrid", sendgrid_api_key="k", **base))["email"].simulated
+    assert not build_senders(Settings(email_provider="brevo", brevo_api_key="k", **base))["email"].simulated
