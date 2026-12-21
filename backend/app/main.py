@@ -77,7 +77,12 @@ def create_app() -> FastAPI:
         version="0.1",
         description="BreachAlert — Personal Data Breach Monitoring Service (Milestone 3 scaffolding)",
         lifespan=lifespan,
+        docs_url=None if settings.is_production else "/docs",
+        redoc_url=None if settings.is_production else "/redoc",
+        openapi_url=None if settings.is_production else "/openapi.json",
     )
+    from backend.app.core.security_headers import SecurityHeadersMiddleware
+    app.add_middleware(SecurityHeadersMiddleware, hsts=settings.hsts_enabled)
 
     # CORS — safe defaults for local dev; production origins must be explicit
     app.add_middleware(

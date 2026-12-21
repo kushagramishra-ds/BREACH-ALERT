@@ -2,6 +2,7 @@
 
   python -m backend.app.dev_tools setup   # add missing keys + SQLite URL to .env (never overwrites)
   python -m backend.app.dev_tools seed    # demo Family user, 2 verified watches, simulated exposures
+  python -m backend.app.dev_tools argon2-bench   # time Argon2id settings on THIS machine and suggest values
   python -m backend.app.dev_tools mail-check you@your-domain.example   # send ONE real test email with the configured provider
 
 The demo data is simulated: it comes from fixtures/provider_responses.json via the mock provider.
@@ -68,6 +69,28 @@ def seed() -> None:
     print(f"demo user: {DEMO_EMAIL} / {DEMO_PASSWORD}  (simulated data; plan: family)")
 
 
+def argon2_bench() -> None:
+    """Benchmark candidate Argon2id settings (target roughly 100-300 ms per hash on the production host)."""
+    import time
+
+    from argon2 import PasswordHasher
+
+    print("time_cost memory_MiB parallelism  ms/hash")
+    best = None
+    for t, m, p in ((2, 19456, 1), (3, 65536, 2), (4, 65536, 2), (3, 65536, 4), (4, 131072, 2), (6, 65536, 2), (6, 131072, 4)):
+        h = PasswordHasher(time_cost=t, memory_cost=m, parallelism=p)
+        h.hash("warm-up")
+        t0 = time.perf_counter()
+        for _ in range(5):
+            h.hash("benchmark-password")
+        ms = (time.perf_counter() - t0) / 5 * 1000
+        print(f"{t:>9} {m // 1024:>10} {p:>11} {ms:>8.0f}")
+        if 100 <= ms <= 300 and (best is None or m > best[1]):
+            best = (t, m, p)
+    print("suggested: BREACHALERT_ARGON2_TIME_COST=%d BREACHALERT_ARGON2_MEMORY_KIB=%d BREACHALERT_ARGON2_PARALLELISM=%d" % best
+          if best else "no candidate fell in 100-300 ms: pick the slowest acceptable row (never below 2 / 19456 / 1)")
+
+
 def mail_check() -> None:
     """Operator check for the real email provider (Brevo). Sends a single plain test message to the address given
     and prints only the outcome. The API key and the address are never printed or logged. With the mock provider it
@@ -96,4 +119,4 @@ def mail_check() -> None:
 
 
 if __name__ == "__main__":
-    {"setup": setup, "seed": seed, "mail-check": mail_check}.get(sys.argv[1] if len(sys.argv) > 1 else "", lambda: print(__doc__))()
+    {"setup": setup, "seed": seed, "mail-check": mail_check, "argon2-bench": argon2_bench}.get(sys.argv[1] if len(sys.argv) > 1 else "", lambda: print(__doc__))()

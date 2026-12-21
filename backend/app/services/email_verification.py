@@ -44,6 +44,10 @@ def confirm(db: Session, token: str, password: str, now: Optional[datetime] = No
     row = db.scalar(select(EmailVerificationToken).where(EmailVerificationToken.token_hash == keyed_digest("emailverify", token)))
     if row is None or row.used_at is not None or _aware(row.expires_at) <= now:
         return None
+    from backend.app.core import password_rules
+    from backend.app.core.security import decrypt_email
+    owner = db.get(User, row.user_id)
+    password_rules.check(password, decrypt_email(owner.email_encrypted))  # before the claim: the link stays usable
     claimed = db.execute(update(EmailVerificationToken).where(EmailVerificationToken.id == row.id,
                                                               EmailVerificationToken.used_at.is_(None)).values(used_at=now)).rowcount
     if claimed != 1:  # lost a race: single use holds

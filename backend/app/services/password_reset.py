@@ -50,6 +50,10 @@ def confirm_reset(db: Session, token: str, new_password: str, now: Optional[date
     row = db.scalar(select(PasswordResetToken).where(PasswordResetToken.token_hash == keyed_digest("pwreset", token)))
     if row is None or row.used_at is not None or _aware(row.expires_at) <= now:
         return None
+    from backend.app.core import password_rules
+    from backend.app.core.security import decrypt_email
+    owner = db.get(User, row.user_id)
+    password_rules.check(new_password, decrypt_email(owner.email_encrypted))  # before the claim: the link stays usable
     claimed = db.execute(update(PasswordResetToken).where(PasswordResetToken.id == row.id,
                                                           PasswordResetToken.used_at.is_(None)).values(used_at=now)).rowcount
     if claimed != 1:  # lost a race with another request using the same token

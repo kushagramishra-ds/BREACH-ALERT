@@ -22,8 +22,10 @@ def main() -> None:
 
     import uvicorn
 
+    # TLS is normally terminated by the reverse proxy; these two variables allow serving HTTPS directly (tests, small setups).
     uvicorn.run(app, host=os.environ.get("BREACHALERT_HOST", "127.0.0.1"), port=int(os.environ.get("BREACHALERT_PORT", "8000")),
-                proxy_headers=False)
+                proxy_headers=False, server_header=False,
+                ssl_certfile=os.environ.get("BREACHALERT_SSL_CERTFILE") or None, ssl_keyfile=os.environ.get("BREACHALERT_SSL_KEYFILE") or None)
 
 
 if __name__ == "__main__":

@@ -21,7 +21,8 @@ from sqlalchemy.orm import Session
 from backend.app.api.deps import clear_session_cookies, client_ip, current_user, get_db, get_limiter, get_password_screen, set_session_cookies
 from backend.app.core.config import get_settings
 from backend.app.core.errors import ApiProblem, forbidden, not_found, service_unavailable
-from backend.app.core import throttle
+from backend.app.core import password_rules, throttle
+from backend.app.core.password_rules import WeakPassword
 from backend.app.core.security import decrypt_email, email_digest, hash_password, keyed_digest, verify_password
 from backend.app.db.models import (
     Breach, Exposure, Notification, NotificationStatus, Plan, Scan, ScanStatus, User, WatchedEmail, WatchStatus,
@@ -149,6 +150,11 @@ def _reject_compromised(screen, password: str) -> None:
                          "This password has appeared in known data breaches. Please choose a different one.", "password-compromised")
 
 
+def _weak(exc) -> ApiProblem:
+    return ApiProblem(422, "Validation Error", "The password must not contain your email address. Please choose a different one.",
+                      "password-too-similar")
+
+
 def _pair(email: str, ip: str) -> str:
     return keyed_digest("pair", f"{email.strip().lower()}|{ip}")
 
@@ -196,6 +202,10 @@ def register(payload: RegisterRequest, request: Request, tasks: BackgroundTasks,
     email = payload.email.strip()
     if not _EMAIL.match(email):
         raise ApiProblem(422, "Validation Error", "Invalid email format", "validation-error")
+    try:
+        password_rules.check(payload.password, email)
+    except WeakPassword as exc:
+        raise _weak(exc)
     _reject_compromised(screen, payload.password)  # before the mail gate: a rejected typo must not use up the quota
     send = _mail_gate(db, request, lim, "register", email)
     try:
@@ -227,7 +237,10 @@ def verify_email(payload: EmailVerifyConfirm, request: Request, db: Session = De
     ip = f"verify:ip:{keyed_digest('ip', client_ip(request))}"
     _check_locks(db, request, lim, ip)
     _reject_compromised(screen, payload.password)  # before the token is consumed, so the link survives a retry
-    user = email_verification.confirm(db, payload.token, payload.password)
+    try:
+        user = email_verification.confirm(db, payload.token, payload.password)
+    except WeakPassword as exc:
+        raise _weak(exc)
     if user is None:
         lim.fail(ip, throttle.RESET_CONFIRM_IP)
         _audit(db, request, "email_verify_failed", "failure")
@@ -306,6 +319,10 @@ def change_password(payload: PasswordChange, request: Request, user: User = Depe
         _audit(db, request, "password_changed", "failure", user=user)
         raise ApiProblem(403, "Forbidden", "Current password is incorrect", "credentials-invalid")
     lim.clear(key)
+    try:
+        password_rules.check(payload.new_password, decrypt_email(user.email_encrypted))
+    except WeakPassword as exc:
+        raise _weak(exc)
     _reject_compromised(screen, payload.new_password)
     user.password_hash = hash_password(payload.new_password)
     db.commit()
@@ -341,7 +358,10 @@ def password_reset_confirm(payload: PasswordResetConfirm, request: Request, task
     ip = f"reset-confirm:ip:{keyed_digest('ip', client_ip(request))}"
     _check_locks(db, request, lim, ip)
     _reject_compromised(screen, payload.new_password)  # before the token is consumed
-    user = password_reset.confirm_reset(db, payload.token, payload.new_password)
+    try:
+        user = password_reset.confirm_reset(db, payload.token, payload.new_password)
+    except WeakPassword as exc:
+        raise _weak(exc)
     if user is None:
         lim.fail(ip, throttle.RESET_CONFIRM_IP)
         _audit(db, request, "reset_failed", "failure")

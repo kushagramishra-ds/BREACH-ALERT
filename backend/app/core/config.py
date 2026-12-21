@@ -24,7 +24,15 @@ class Settings(BaseSettings):
     session_ttl_seconds: int = Field(default=12 * 3600, ge=60)   # absolute lifetime
     session_idle_seconds: int = Field(default=2 * 3600, ge=60)   # inactivity timeout
     password_reset_ttl_minutes: int = Field(default=30, ge=5, le=240)
+    hsts: bool | None = None  # None = send Strict-Transport-Security in production only
     cookie_secure: bool | None = None  # None = secure in production only; set true behind HTTPS in staging
+    # Argon2id. Floors are OWASP's minimum; tune upwards on the target host: `python -m backend.app.dev_tools argon2-bench`
+    # (aim for roughly 100-300 ms per hash). Existing hashes are upgraded transparently at the next successful login.
+    argon2_time_cost: int = Field(default=4, ge=2, le=20)
+    argon2_memory_kib: int = Field(default=65536, ge=19456, le=1048576)
+    argon2_parallelism: int = Field(default=2, ge=1, le=16)
+    argon2_max_concurrency: int = Field(default=4, ge=1, le=64)  # simultaneous hashes: bounds memory (about memory_kib each)
+    audit_cleanup_interval_seconds: int = Field(default=6 * 3600, ge=60)
     throttle_backend: str = "redis"  # redis (atomic, required in production) | database (local use without Redis)
     email_verification_ttl_hours: int = Field(default=24, ge=1, le=168)
     audit_retention_days: int = Field(default=180, ge=1)
@@ -97,6 +105,10 @@ class Settings(BaseSettings):
     @property
     def cors_origin_list(self) -> list[str]:
         return [o.strip() for o in self.cors_origins.split(",") if o.strip()]
+
+    @property
+    def hsts_enabled(self) -> bool:
+        return self.is_production if self.hsts is None else self.hsts
 
     @property
     def secure_cookies(self) -> bool:

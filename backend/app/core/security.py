@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import threading
 import os
 import secrets
 from datetime import UTC, datetime, timedelta
@@ -72,16 +73,47 @@ def email_digest(email: str) -> str:
 
 
 # --- Password hashing (Argon2id) ---
-_hasher = PasswordHasher()
+_hashers: dict[tuple, PasswordHasher] = {}
+_gate = {"n": 0, "sem": None}
+_gate_lock = threading.Lock()
+
+
+def _params() -> tuple:
+    from backend.app.core.config import get_settings
+    st = get_settings()
+    return st.argon2_time_cost, st.argon2_memory_kib, st.argon2_parallelism, st.argon2_max_concurrency
+
+
+def _hasher() -> tuple[PasswordHasher, threading.BoundedSemaphore]:
+    t, m, p, conc = _params()
+    with _gate_lock:
+        if _gate["n"] != conc:  # concurrency cap: N simultaneous hashes of `m` KiB each is the worst-case memory use
+            _gate["n"], _gate["sem"] = conc, threading.BoundedSemaphore(conc)
+        h = _hashers.get((t, m, p))
+        if h is None:
+            h = _hashers[(t, m, p)] = PasswordHasher(time_cost=t, memory_cost=m, parallelism=p)
+        return h, _gate["sem"]
 
 
 def hash_password(password: str) -> str:
-    return _hasher.hash(password)
+    h, sem = _hasher()
+    with sem:
+        return h.hash(password)
 
 
 def verify_password(password: str, password_hash: str) -> bool:
+    h, sem = _hasher()
     try:
-        return _hasher.verify(password_hash, password)
+        with sem:
+            return h.verify(password_hash, password)
+    except Exception:
+        return False
+
+
+def password_needs_rehash(password_hash: str) -> bool:
+    """True if the stored hash uses weaker parameters than the current configuration."""
+    try:
+        return _hasher()[0].check_needs_rehash(password_hash)
     except Exception:
         return False
 

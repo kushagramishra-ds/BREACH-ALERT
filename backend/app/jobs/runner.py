@@ -72,7 +72,7 @@ def make_dispatcher(settings, senders=None):
     return dispatch
 
 
-def run_step(worker, scheduler, dispatch=None) -> str:
+def run_step(worker, scheduler, dispatch=None, maintenance=None) -> str:
     """One loop iteration. A scheduler failure (e.g. database down) is logged by class name
     and must not stop job processing; Redis errors propagate so main() can back off."""
     try:
@@ -86,6 +86,13 @@ def run_step(worker, scheduler, dispatch=None) -> str:
             dispatch()
         except Exception as exc:  # notification trouble must not stop scanning
             log.error("notification dispatch failed (%s)", type(exc).__name__)
+    if maintenance is not None:
+        try:
+            maintenance()
+        except redis.RedisError:
+            raise
+        except Exception as exc:  # housekeeping must never stop scanning
+            log.error("maintenance step failed (%s)", type(exc).__name__)
     return worker.process_one()
 
 
@@ -98,13 +105,15 @@ def main() -> None:
     configure_logging(s.log_level)
     worker, scheduler = build(s)
     dispatch = make_dispatcher(s)
+    from backend.app.services.maintenance import make_maintenance
+    maintenance = make_maintenance(s, get_redis(s.redis_url))
     stop = {"flag": False}
     for sig in (signal.SIGINT, signal.SIGTERM):
         signal.signal(sig, lambda *_: stop.update(flag=True))
     log.info("worker started provider=%s rpm=%d", s.provider_mode, s.provider_rpm)
     while not stop["flag"]:
         try:
-            state = run_step(worker, scheduler, dispatch)
+            state = run_step(worker, scheduler, dispatch, maintenance)
         except redis.RedisError as exc:
             log.error("redis unavailable (%s); retrying in 5s", type(exc).__name__)
             time.sleep(5)

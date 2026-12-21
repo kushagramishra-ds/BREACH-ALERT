@@ -15,7 +15,7 @@ from typing import Optional
 from sqlalchemy.orm import Session
 
 from backend.app.db.models import User
-from backend.app.core.security import hash_password, verify_password, hash_token, email_digest, encrypt_email
+from backend.app.core.security import password_needs_rehash, hash_password, verify_password, hash_token, email_digest, encrypt_email
 
 
 class AuthResult:
@@ -77,6 +77,10 @@ def login(db: Session, email: str, password: str) -> AuthResult:
 
     if not verify_password(password, user.password_hash):
         return AuthResult(success=False, error="credentials_invalid")
+
+    if password_needs_rehash(user.password_hash):  # parameters were raised since this hash was made: upgrade it now
+        user.password_hash = hash_password(password)
+        db.commit()
 
     # In M4 we issue a deterministic "session token" (opaque string).
     # M5+ would use signed HTTP-only cookies.
