@@ -16,6 +16,10 @@ BreachAlert's rate limits and audit trail are keyed by client IP. That is only a
 # real_ip_header   X-Forwarded-For;
 # real_ip_recursive on;
 
+# Emailed links carry single-use tokens in the query string. NEVER log $request, $request_uri or $args.
+log_format safe '$remote_addr [$time_local] "$request_method $uri" $status $body_bytes_sent';
+access_log /var/log/nginx/access.log safe;
+
 upstream breachalert_api { server 127.0.0.1:8000; keepalive 16; }
 upstream breachalert_web { server 127.0.0.1:3000; }
 
@@ -44,6 +48,7 @@ server {
 API environment: `BREACHALERT_TRUSTED_PROXY_HOPS=1`, `BREACHALERT_ENV=production`, `BREACHALERT_THROTTLE_BACKEND=redis`.
 
 ## What was verified (2026-12-21)
+- Query-string protection: a real nginx 1.27 container with the `safe` log format received `/verify-email?token=...` and a 502 path with the same query; the token appeared **0 times** in access and error output (`docker logs`). With nginx's default `combined` format it would be logged in full. The same rule applies to any CDN/LB access logs in front of the app.
 - Real nginx container in front of the real API, hops=1: eight wrong logins with rotating `X-Forwarded-For`, `X-Real-IP` and `Forwarded` headers locked at the 6th (`401 x5, 429`); a different client address was not locked.
 - API reached directly with hops=1: a client header is trusted (expected, rule 3).
 - Real uvicorn processes, hops=0: six address headers (XFF, X-Real-IP, Forwarded, X-Client-IP, True-Client-IP, CF-Connecting-IP) rotated per request cannot avoid the lock; malformed headers never break login; uvicorn's default launch is spoofable (control test).
