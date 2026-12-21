@@ -6,6 +6,7 @@ Mutating requests need the session cookie plus a matching X-CSRF-Token header.
 
 from __future__ import annotations
 
+import logging
 import re
 import secrets
 from collections import Counter
@@ -52,6 +53,7 @@ from backend.app.services.deletion import delete_account as svc_delete_account
 from backend.app.services.recommendations import recommend_text
 from backend.app.services.watches import VerificationService, WatchService
 
+log = logging.getLogger("breachalert.api")
 router = APIRouter()
 _EMAIL = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 
@@ -449,8 +451,23 @@ def remove_phone(request: Request, user: User = Depends(current_user), db: Sessi
     return Response(status_code=204)
 
 
+def _stop_billing_for_deletion(request: Request, db: Session, user: User) -> None:
+    """Don't keep charging someone whose account is gone: ask the provider to end a real subscription (best effort)."""
+    from backend.app.billing import service as billing
+    from backend.app.api.billing import _provider
+
+    sub = billing.get_subscription(db, user.id)
+    if not (billing.has_active_subscription(sub) and sub.provider_subscription_id and sub.provider != "mock"):
+        return
+    try:
+        _provider(request).cancel_at_period_end(sub.provider_subscription_id)
+    except Exception as exc:  # noqa: BLE001
+        log.error("could not cancel subscription of a deleted account at the provider (%s): cancel it manually", type(exc).__name__)
+
+
 @router.delete("/account", status_code=204, tags=["account"])
 def delete_account(request: Request, user: User = Depends(current_user), db: Session = Depends(get_db)) -> Response:
+    _stop_billing_for_deletion(request, db, user)
     svc_delete_account(db, user.id)
     _audit(db, request, "account_deleted", "success")  # no user link: the person is gone
     resp = Response(status_code=204)

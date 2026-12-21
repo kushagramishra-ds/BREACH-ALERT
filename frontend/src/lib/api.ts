@@ -4,6 +4,11 @@ export interface User { id: string; email: string; plan: Plan; created_at: strin
 export interface Account extends User {
   plan_entitlements: { max_watches: number; auto_scan: boolean; sms_enabled: boolean };
   watch_count: number;
+  phone_masked: string | null; phone_verified: boolean;
+}
+export interface BillingInfo {
+  provider: "mock" | "stripe"; sandbox: boolean; plan: Plan; price_label: string;
+  subscription: { status: string; cancel_at_period_end: boolean; current_period_end: string | null } | null;
 }
 export interface Watch {
   id: string; email: string; verified: boolean; verified_at: string | null; created_at: string;

@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useState } from "react";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
@@ -10,6 +11,7 @@ import { Label } from "@/components/ui/label";
 import { Attribution } from "@/components/attribution";
 import { hardNavigate, api, errorText, type Account, type Consent } from "@/lib/api";
 import { useApi } from "@/lib/hooks";
+import { PhoneCard } from "@/components/phone-card";
 
 export default function SettingsPage() {
   const { data: consent, reload } = useApi<Consent>("/account/consent");
@@ -60,13 +62,11 @@ export default function SettingsPage() {
       <Card>
         <CardHeader><CardTitle className="text-base">Plan</CardTitle><CardDescription>{account ? `You are on the ${account.plan} plan: up to ${account.plan_entitlements.max_watches} watched address(es)${account.plan_entitlements.auto_scan ? ", daily automatic scans" : ", manual scans only"}.` : "Loading…"}</CardDescription></CardHeader>
         <CardContent className="flex flex-wrap gap-2">
-          {(["free", "family"] as const).map((p) => (
-            <Button key={p} variant={account?.plan === p ? "default" : "outline"} className="capitalize" disabled={account?.plan === p}
-              onClick={() => act(() => api("/plan/switch", { method: "POST", body: { plan: p } }), `Switched to ${p} (development only).`)}>{p}</Button>
-          ))}
-          <p className="w-full text-xs text-muted-foreground">Plan switching is for local development. Billing is not connected yet.</p>
+          <Link href="/billing" className="text-sm underline">Manage your plan and billing</Link>
         </CardContent>
       </Card>
+
+      <PhoneCard account={account} onChange={reloadAccount} />
 
       <Card>
         <CardHeader><CardTitle className="text-base">Security</CardTitle><CardDescription>Change your password or end every session on every device.</CardDescription></CardHeader>

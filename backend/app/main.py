@@ -25,6 +25,7 @@ from fastapi.responses import JSONResponse
 from backend.app.core.config import get_settings, Settings
 from backend.app.core.errors import ApiProblem, problem_response
 from backend.app.core.logging import configure_logging
+from backend.app.api.billing import router as billing_router
 from backend.app.api.routes import router as api_router
 
 
@@ -96,6 +97,7 @@ def create_app() -> FastAPI:
 
     # API routes (versioned /api/v1)
     app.include_router(api_router, prefix="/api/v1")
+    app.include_router(billing_router, prefix="/api/v1")
 
     # Health / readiness endpoints (no auth; always public)
     @app.get("/health", include_in_schema=False)
@@ -163,6 +165,16 @@ def create_app() -> FastAPI:
             problems.append("email_from_invalid")
         if settings.throttle_backend == "redis" and not settings.redis_url:
             problems.append("redis_url_missing_for_auth_throttle")  # sign-in would be refused (fail closed)
+        warnings = []
+        if settings.billing_provider == "stripe":
+            from backend.app.billing.providers import build_provider
+
+            try:
+                build_provider(settings)
+            except ValueError:
+                problems.append("stripe_config_invalid")  # missing keys, or a live key (refused)
+        elif settings.is_production:
+            warnings.append("billing_mock_in_production")  # nobody can upgrade; fine for a free-only launch
         ok = redis_state != "unavailable" and not problems
         return JSONResponse(
             {"status": "ready" if ok else "not_ready", "db": "ok", "redis": redis_state, "worker": worker_state,
@@ -170,7 +182,8 @@ def create_app() -> FastAPI:
              "throttle": {"backend": settings.throttle_backend, **(throttle.health() if settings.throttle_backend == "redis" else {})},
              "email": {"provider": settings.email_provider, **auth_mail.health(),
                        **({"tracking": email_policy.decision_summary(settings)} if settings.email_provider == "brevo" else {})},
-             "problems": problems},
+             "billing": {"provider": settings.billing_provider},
+             "problems": problems, "warnings": warnings},
             status_code=200 if ok else 503,
         )
 

@@ -78,6 +78,11 @@ class Settings(BaseSettings):
     email_tracking_decided_on: str | None = None          # YYYY-MM-DD
     email_tracking_reference: str | None = None           # ticket / ADR / document id
     email_tracking_observed_link_host: str | None = None  # host of the link in a REAL received email (disabled_by_provider)
+    billing_provider: str = "mock"  # mock (local sandbox simulator) | stripe (TEST mode only; live keys refused)
+    stripe_secret_key: str | None = None
+    stripe_webhook_secret: str | None = None
+    stripe_price_family: str | None = None
+    billing_webhook_tolerance_seconds: int = Field(default=300, ge=30, le=900)
     sms_provider: str = "mock"  # mock | twilio
     twilio_account_sid: str | None = None
     twilio_auth_token: str | None = None

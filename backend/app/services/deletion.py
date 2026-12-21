@@ -28,6 +28,8 @@ from backend.app.db.models import (
     PasswordResetToken,
     EmailVerificationToken,
     User,
+    Subscription,
+    CheckoutSession,
 )
 
 
@@ -69,6 +71,8 @@ def delete_account(db: Session, user_id: str) -> bool:
             db.query(WatchedEmail.id).filter(WatchedEmail.user_id == user_id)))
     )))
     db.execute(delete(AuthSession).where(AuthSession.user_id == user_id))
+    db.execute(delete(Subscription).where(Subscription.user_id == user_id))
+    db.execute(delete(CheckoutSession).where(CheckoutSession.user_id == user_id))
     db.execute(delete(PasswordResetToken).where(PasswordResetToken.user_id == user_id))
     db.execute(delete(EmailVerificationToken).where(EmailVerificationToken.user_id == user_id))
     audit.anonymise_user(db, user_id)

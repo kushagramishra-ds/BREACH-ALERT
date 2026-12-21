@@ -367,3 +367,44 @@ class AuditEvent(Base):
     ip_digest: Mapped[Optional[str]] = mapped_column(String(64), nullable=True, index=True)
     detail: Mapped[Optional[str]] = mapped_column(String(60), nullable=True)  # fixed codes, never free text
 
+
+
+class Subscription(Base):
+    """Billing state. Changed only by verified webhook events; `users.plan` is derived from it."""
+
+    __tablename__ = "subscriptions"
+
+    user_id: Mapped[str] = mapped_column(String(36), ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    provider: Mapped[str] = mapped_column(String(16), nullable=False)
+    status: Mapped[str] = mapped_column(String(24), nullable=False)  # active | past_due | canceled
+    provider_subscription_id: Mapped[Optional[str]] = mapped_column(String(128), nullable=True, index=True)
+    current_period_end: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    cancel_at_period_end: Mapped[bool] = mapped_column(default=False, nullable=False)
+    last_event_at: Mapped[int] = mapped_column(default=0, nullable=False)  # provider timestamp of the newest applied event
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, onupdate=_utcnow, nullable=False)
+
+
+class CheckoutSession(Base):
+    """A checkout WE started for a user. A completion event is honoured only for a session we issued to that same user."""
+
+    __tablename__ = "checkout_sessions"
+
+    id: Mapped[str] = mapped_column(String(128), primary_key=True)
+    user_id: Mapped[str] = mapped_column(String(36), ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    provider: Mapped[str] = mapped_column(String(16), nullable=False)
+    url: Mapped[str] = mapped_column(Text, nullable=False)
+    status: Mapped[str] = mapped_column(String(16), nullable=False, default="pending")  # pending | completed | failed
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+
+class BillingEvent(Base):
+    """Every webhook event id is recorded once: a redelivered event is a no-op (idempotency)."""
+
+    __tablename__ = "billing_events"
+
+    id: Mapped[str] = mapped_column(String(128), primary_key=True)
+    provider: Mapped[str] = mapped_column(String(16), nullable=False)
+    type: Mapped[str] = mapped_column(String(64), nullable=False)
+    outcome: Mapped[str] = mapped_column(String(32), nullable=False)
+    received_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, nullable=False)

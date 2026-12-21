@@ -22,6 +22,7 @@ EVENTS = {
     "login", "login_unverified", "logout", "logout_all", "password_changed",
     "reset_requested", "reset_completed", "reset_failed", "lockout", "rate_limited", "account_deleted",
     "phone_code_sent", "phone_verified", "phone_verify_failed", "phone_removed",
+    "checkout_started", "plan_upgraded", "plan_downgraded", "billing_webhook_rejected", "billing_duplicate_payment",
 }
 
 

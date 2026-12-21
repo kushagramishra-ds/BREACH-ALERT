@@ -29,6 +29,7 @@ export default defineConfig({
         BREACHALERT_EMAIL_PROVIDER: "mock",
         BREACHALERT_SMS_PROVIDER: "mock",
         BREACHALERT_PWNED_PASSWORDS_ENABLED: "false",
+        BREACHALERT_FRONTEND_URL: "http://127.0.0.1:3000",
         BREACHALERT_TRUSTED_PROXY_HOPS: "1",
         BREACHALERT_THROTTLE_BACKEND: redis ? "redis" : "database",
         BREACHALERT_REDIS_URL: redis ?? "",

@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useEffect } from "react";
-import { AlertTriangle, LayoutDashboard, LogOut, Mail, Settings, ShieldCheck } from "lucide-react";
+import { AlertTriangle, CreditCard, LayoutDashboard, LogOut, Mail, Settings, ShieldCheck } from "lucide-react";
 import { Attribution } from "@/components/attribution";
 import { Button } from "@/components/ui/button";
 import { hardNavigate, api, type User } from "@/lib/api";
@@ -13,6 +13,7 @@ const NAV = [
   { href: "/", label: "Dashboard", icon: LayoutDashboard },
   { href: "/watches", label: "Watched emails", icon: Mail },
   { href: "/exposures", label: "Exposures", icon: AlertTriangle },
+  { href: "/billing", label: "Billing", icon: CreditCard },
   { href: "/settings", label: "Settings", icon: Settings },
 ];
 
